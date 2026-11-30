@@ -1,9 +1,16 @@
 -- =====================================================================
---  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 72)
+--  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 73)
 --  vBot 4.8 / OTCv8
 --
 --  - Cada seccion va en su propio bloque "do ... end".
 --  - Todos estos scripts se colocan AL PRINCIPIO de cada pestana.
+--
+--  CAMBIOS v73
+--   - NUEVO "War Healer Multi" (pestana HP, debajo del Kina): healer
+--     APARTE para todas las vocaciones, para probar. El Kina War Healer
+--     no cambia. Sin el freno de cooldown que dejaba sin hechizos, la
+--     vida siempre gana en emergencia o si el HP cae rapido, y el perfil
+--     en uso se puede fijar a mano (AUTO / Knight / Paladin / Mago).
 --
 --  CAMBIOS v72
 --   - El healer del kina vuelve a ser el "Kina War Healer" original
@@ -26,16 +33,11 @@
 --     Va al cuerpo MAS CERCANO primero, los que fallan vuelven a la cola
 --     y ya lootea bien 2 mobs iguales muertos en el mismo sqm.
 --
---  CAMBIOS v69
---   - Auto Loot: corregido el error "attempt to call global 'next'"
---     (vBot no trae esa funcion). Si el servidor dice "There is not
---     enough room", marca esa BP como llena y abre la siguiente.
---   - Anti-Push pasa a la pestana Equipo.
---
 --  INDICE  (pestana - script)
 --   MAIN   - 0. Profesion | 1. Exercise Trainer | 2. Smart Imbue
 --            9. Pazzur: Auto Cast + Unban, Auto Bank, Auto Stamina
---   HP     - 3. War Healer | 6. Party Support | 10. Kina War Healer
+--   HP     - 3. War Healer | 6. Party Support | 10. Kina War Healer,
+--            War Healer Multi (prueba)
 --            11. Auto Comida
 --   EQUIPO - 3. Anillo y Amuleto, Equipo Auto | 7. Anti-Push
 --            10. Set Pazzur
@@ -8346,6 +8348,989 @@ PzKinaWindow < MainWindow
     if now - lastActAt > 2000 then setStatus("Activo", "#66ff66") end
   end)
 end
+UIx.header("WAR HEALER MULTI (PRUEBA)")
+-- ============================================================
+-- WAR HEALER MULTI (PRUEBA) - TODAS LAS VOCACIONES
+--  Script APARTE del Kina War Healer (ese no se toca). Usa la misma
+--  logica del Kina para hechizos y pociones de vida, mas:
+--   - Perfiles Knight / Paladin / Mago (Druid y Sorc). El perfil en uso
+--     se elige con un boton: AUTO (segun Profesion) o fijo.
+--   - Pocion de mana normal y especiales de mana por rango de MP (en el
+--     Mago: Inmortal y Adrenalina van por MP; Rec. Mana en todos).
+--   - Modo VIDA (vida primero) / MANA (mana primero) / AUTO (vida
+--     primero, salvo mana muy baja). La vida SIEMPRE gana si tu HP esta
+--     en "emergencia" o si cae 10% o mas en 1 segundo (en ese caso toma
+--     vida aunque no haya llegado a su limite).
+--   - Mana minima por hechizo: si no alcanza, usa el siguiente.
+--  Se pausa si el "Kina War Healer" o el "War Healer" estan activos:
+--  usa solo uno a la vez.
+-- ============================================================
+do
+  local KK = "pzMultiHealerV1"
+  local SPECIAL_DEF = {
+    {key = "inmortal",   name = "Inmortal",   id = 12081, min = 5,  max = 20},
+    {key = "recovery",   name = "Recovery",   id = 11767, min = 21, max = 35},
+    {key = "adrenalina", name = "Adrenalina", id = 11846, min = 36, max = 55},
+  }
+  local MSPECIAL_DEF = {name = "Rec. Mana", id = 11766, min = 1, max = 30}
+  local SPELL_DEF = {
+    {key = "ultimate", name = "Critico"},
+    {key = "gran",     name = "Fuerte"},
+    {key = "mort",     name = "Normal"},
+  }
+  local PROFILES  = {"knight", "paladin", "mage"}
+  local PROF_NAME = {knight = "Knight", paladin = "Paladin", mage = "Mago"}
+  local MODES     = {"life", "mana", "auto"}
+  local MODE_TXT  = {life = "VIDA", mana = "MANA", auto = "AUTO"}
+
+  -- Valores por defecto de cada perfil
+  local function defaults(p)
+    local d = {
+      health = {id = 7643, hp = 96, delay = 200},
+      mana   = {id = 0,    mp = 40, delay = 200},
+      mode = "life", emergHp = 50, spellGap = 0,
+      specialWindow = 400, specialRetry = 300,
+      specials = {},
+      manaSpecial = {id = 0, min = MSPECIAL_DEF.min, max = MSPECIAL_DEF.max},
+      spells = {
+        ultimate = {words = "ultimate tempo",  min = 1,  max = 18, delay = 500,   mana = 0},
+        gran     = {words = "exana gran mort", min = 19, max = 45, delay = 15000, mana = 0},
+        mort     = {words = "exana mort",      min = 19, max = 65, delay = 1000,  mana = 0},
+      },
+    }
+    for i, s in ipairs(SPECIAL_DEF) do
+      d.specials[i] = {id = s.id, min = s.min, max = s.max, by = "hp"}
+    end
+    if p == "paladin" then
+      d.health = {id = 7642, hp = 85, delay = 200}
+      d.mana   = {id = 238,  mp = 50, delay = 200}
+      d.mode, d.emergHp, d.spellGap = "auto", 60, 0
+      d.manaSpecial.id = MSPECIAL_DEF.id
+      d.spells = {
+        ultimate = {words = "",               min = 1, max = 18, delay = 500,  mana = 0},
+        gran     = {words = "exura gran san", min = 1, max = 60, delay = 1000, mana = 210},
+        mort     = {words = "exura san",      min = 1, max = 90, delay = 1000, mana = 160},
+      }
+    elseif p == "mage" then
+      d.health = {id = 266, hp = 60, delay = 200}
+      d.mana   = {id = 238, mp = 70, delay = 200}
+      d.mode, d.emergHp, d.spellGap = "auto", 60, 0
+      d.manaSpecial = {id = MSPECIAL_DEF.id, min = 21, max = 35}
+      -- En magos Inmortal y Adrenalina recuperan MANA: van por MP
+      d.specials[1].by = "mp"
+      d.specials[3].by = "mp"
+      d.spells = {
+        ultimate = {words = "",           min = 1, max = 18, delay = 500,  mana = 0},
+        gran     = {words = "exura vita", min = 1, max = 50, delay = 1000, mana = 160},
+        mort     = {words = "exura gran", min = 1, max = 80, delay = 1000, mana = 70},
+      }
+    end
+    return d
+  end
+
+  -- Completa lo que falte sin pisar lo que ya tienes
+  local function fill(t, d)
+    for k, v in pairs(d) do
+      if t[k] == nil then
+        if type(v) == "table" then t[k] = {}; fill(t[k], v) else t[k] = v end
+      elseif type(v) == "table" and type(t[k]) == "table" then
+        fill(t[k], v)
+      end
+    end
+  end
+  local function setTo(t, d)
+    for k in pairs(t) do t[k] = nil end
+    fill(t, d)
+  end
+
+  if type(storage[KK]) ~= "table" then storage[KK] = {enabled = false} end
+  local kc = storage[KK]
+  kc.profiles = kc.profiles or {}
+  -- Primera vez: el perfil Knight copia tu config del Kina War Healer
+  if not kc.profiles.knight then
+    local kina = storage.pzKinaHealerV1
+    if type(kina) == "table" and type(kina.health) == "table" then
+      local function copy(t)
+        if type(t) ~= "table" then return t end
+        local r = {}
+        for k, v in pairs(t) do r[k] = copy(v) end
+        return r
+      end
+      kc.profiles.knight = {
+        health = copy(kina.health), specials = copy(kina.specials), spells = copy(kina.spells),
+        specialWindow = kina.specialWindow, specialRetry = kina.specialRetry,
+      }
+    end
+  end
+  for _, p in ipairs(PROFILES) do
+    kc.profiles[p] = kc.profiles[p] or {}
+    fill(kc.profiles[p], defaults(p))
+  end
+  kc.modeKey = kc.modeKey or ""
+  kc.forceProfile = kc.forceProfile or "auto"
+
+  local function detectedProfile()
+    local ok, v = pcall(function() return Prof.get() end)
+    v = ok and v or "knight"
+    if v == "sorcerer" or v == "druid" then return "mage" end
+    if v == "paladin" then return "paladin" end
+    return "knight"
+  end
+  local function activeProfile()
+    local f = kc.forceProfile
+    if f == "knight" or f == "paladin" or f == "mage" then return f end
+    return detectedProfile()
+  end
+
+  g_ui.loadUIFromString([[
+MhSpecialRow < Panel
+  height: 36
+
+  BotItem
+    id: item
+    anchors.left: parent.left
+    anchors.verticalCenter: parent.verticalCenter
+
+  Label
+    id: name
+    anchors.left: item.right
+    anchors.verticalCenter: parent.verticalCenter
+    margin-left: 8
+    width: 80
+
+  Label
+    id: lMin
+    anchors.left: name.right
+    anchors.verticalCenter: parent.verticalCenter
+    width: 40
+    text: HP de
+
+  SpinBox
+    id: min
+    anchors.left: lMin.right
+    anchors.verticalCenter: parent.verticalCenter
+    width: 45
+    minimum: 0
+    maximum: 100
+
+  Label
+    id: lMax
+    anchors.left: min.right
+    anchors.verticalCenter: parent.verticalCenter
+    width: 18
+    text-align: center
+    text: a
+
+  SpinBox
+    id: max
+    anchors.left: lMax.right
+    anchors.verticalCenter: parent.verticalCenter
+    width: 45
+    minimum: 0
+    maximum: 100
+
+MhSpellRow < Panel
+  height: 26
+
+  Label
+    id: name
+    anchors.left: parent.left
+    anchors.verticalCenter: parent.verticalCenter
+    width: 50
+
+  TextEdit
+    id: words
+    anchors.left: name.right
+    anchors.verticalCenter: parent.verticalCenter
+    width: 96
+    height: 20
+    !tooltip: tr('Palabras del hechizo (vacio = apagado)')
+
+  Label
+    id: lMin
+    anchors.left: words.right
+    anchors.verticalCenter: parent.verticalCenter
+    margin-left: 6
+    width: 22
+    text: HP
+
+  SpinBox
+    id: min
+    anchors.left: lMin.right
+    anchors.verticalCenter: parent.verticalCenter
+    width: 42
+    minimum: 0
+    maximum: 100
+
+  Label
+    id: lMax
+    anchors.left: min.right
+    anchors.verticalCenter: parent.verticalCenter
+    width: 14
+    text-align: center
+    text: a
+
+  SpinBox
+    id: max
+    anchors.left: lMax.right
+    anchors.verticalCenter: parent.verticalCenter
+    width: 42
+    minimum: 0
+    maximum: 100
+
+  Label
+    id: lDelay
+    anchors.left: max.right
+    anchors.verticalCenter: parent.verticalCenter
+    margin-left: 6
+    width: 22
+    text: ms
+
+  SpinBox
+    id: delay
+    anchors.left: lDelay.right
+    anchors.verticalCenter: parent.verticalCenter
+    width: 58
+    minimum: 100
+    maximum: 600000
+    step: 100
+    !tooltip: tr('Cooldown / pausa entre usos en milisegundos')
+
+  Label
+    id: lMana
+    anchors.left: delay.right
+    anchors.verticalCenter: parent.verticalCenter
+    margin-left: 6
+    width: 28
+    text: MP>=
+
+  SpinBox
+    id: mana
+    anchors.left: lMana.right
+    anchors.verticalCenter: parent.verticalCenter
+    width: 46
+    minimum: 0
+    maximum: 99999
+    step: 10
+    !tooltip: tr('Mana minima para lanzarlo (0 = no revisa)')
+
+MhWindow < MainWindow
+  !text: tr('War Healer Multi')
+  size: 490 650
+  @onEscape: self:hide()
+
+  Button
+    id: profInfo
+    anchors.top: parent.top
+    anchors.left: parent.left
+    anchors.right: profBtn.left
+    margin-right: 6
+    height: 20
+    text: Usando: AUTO
+    !tooltip: tr('Perfil que se usa al curar: AUTO (segun Profesion) o fijo')
+
+  Button
+    id: profBtn
+    anchors.top: parent.top
+    anchors.right: parent.right
+    width: 170
+    height: 20
+    text: Editando: Knight
+    !tooltip: tr('Cambia que perfil ves y editas en esta ventana')
+
+  Button
+    id: modeBtn
+    anchors.top: profBtn.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 8
+    height: 22
+    text: Modo pociones: VIDA
+
+  Label
+    id: lEmerg
+    anchors.top: modeBtn.bottom
+    anchors.left: parent.left
+    margin-top: 12
+    width: 250
+    text: Vida de emergencia (modo MANA/AUTO) HP % <=
+
+  SpinBox
+    id: emergHp
+    anchors.verticalCenter: lEmerg.verticalCenter
+    anchors.left: lEmerg.right
+    width: 45
+    minimum: 0
+    maximum: 100
+
+  Label
+    id: lModeKey
+    anchors.top: lEmerg.bottom
+    anchors.left: parent.left
+    margin-top: 14
+    width: 250
+    text: Hotkey para cambiar el modo (opcional):
+
+  TextEdit
+    id: modeKey
+    anchors.verticalCenter: lModeKey.verticalCenter
+    anchors.left: lModeKey.right
+    width: 80
+    height: 20
+    !tooltip: tr('Ej: F6 o Ctrl+F6. Vacio = sin hotkey')
+
+  HorizontalSeparator
+    id: sep0
+    anchors.top: lModeKey.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 10
+
+  VbTitle
+    id: tHealth
+    anchors.top: sep0.bottom
+    anchors.left: parent.left
+    margin-top: 6
+    text: Pociones normales
+
+  BotItem
+    id: healthItem
+    anchors.top: tHealth.bottom
+    anchors.left: parent.left
+    margin-top: 4
+
+  Label
+    id: lHealthHp
+    anchors.verticalCenter: healthItem.verticalCenter
+    anchors.left: healthItem.right
+    margin-left: 8
+    width: 50
+    text: HP <=
+
+  SpinBox
+    id: healthHp
+    anchors.verticalCenter: healthItem.verticalCenter
+    anchors.left: lHealthHp.right
+    width: 45
+    minimum: 0
+    maximum: 100
+
+  Label
+    id: lHealthDelay
+    anchors.verticalCenter: healthItem.verticalCenter
+    anchors.left: healthHp.right
+    margin-left: 12
+    width: 60
+    text: cada (ms)
+
+  SpinBox
+    id: healthDelay
+    anchors.verticalCenter: healthItem.verticalCenter
+    anchors.left: lHealthDelay.right
+    width: 55
+    minimum: 100
+    maximum: 5000
+    step: 50
+
+  BotItem
+    id: manaItem
+    anchors.top: healthItem.bottom
+    anchors.left: parent.left
+    margin-top: 4
+
+  Label
+    id: lManaMp
+    anchors.verticalCenter: manaItem.verticalCenter
+    anchors.left: manaItem.right
+    margin-left: 8
+    width: 50
+    text: MP <=
+
+  SpinBox
+    id: manaMp
+    anchors.verticalCenter: manaItem.verticalCenter
+    anchors.left: lManaMp.right
+    width: 45
+    minimum: 0
+    maximum: 100
+
+  Label
+    id: lManaDelay
+    anchors.verticalCenter: manaItem.verticalCenter
+    anchors.left: manaMp.right
+    margin-left: 12
+    width: 60
+    text: cada (ms)
+
+  SpinBox
+    id: manaDelay
+    anchors.verticalCenter: manaItem.verticalCenter
+    anchors.left: lManaDelay.right
+    width: 55
+    minimum: 100
+    maximum: 5000
+    step: 50
+
+  HorizontalSeparator
+    id: sep1
+    anchors.top: manaItem.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 8
+
+  VbTitle
+    id: tSpecial
+    anchors.top: sep1.bottom
+    anchors.left: parent.left
+    margin-top: 6
+    text: Pociones especiales (prioridad corta)
+
+  Panel
+    id: specials
+    anchors.top: tSpecial.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 4
+    height: 150
+    layout:
+      type: verticalBox
+      spacing: 2
+
+  Label
+    id: lWindow
+    anchors.top: specials.bottom
+    anchors.left: parent.left
+    margin-top: 8
+    width: 250
+    text: Prioridad de la especial (ms)
+
+  SpinBox
+    id: specialWindow
+    anchors.verticalCenter: lWindow.verticalCenter
+    anchors.left: lWindow.right
+    width: 60
+    minimum: 0
+    maximum: 5000
+    step: 50
+
+  Label
+    id: lRetry
+    anchors.top: lWindow.bottom
+    anchors.left: parent.left
+    margin-top: 12
+    width: 250
+    text: Reintento pocion especial (ms)
+
+  SpinBox
+    id: specialRetry
+    anchors.verticalCenter: lRetry.verticalCenter
+    anchors.left: lRetry.right
+    width: 60
+    minimum: 100
+    maximum: 5000
+    step: 50
+
+  HorizontalSeparator
+    id: sep2
+    anchors.top: lRetry.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 10
+
+  Button
+    id: spellsBtn
+    anchors.top: sep2.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 8
+    height: 24
+    text: Hechizos de curacion...
+
+  VbHint
+    id: hint
+    anchors.top: spellsBtn.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 6
+    text: Item vacio = apagado. Los hechizos (Critico, Fuerte, Normal) se configuran en su propia ventana.
+
+  HorizontalSeparator
+    id: sepBottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.bottom: status.top
+    margin-bottom: 4
+
+  VbStatus
+    id: status
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.bottom: enableBtn.top
+    margin-bottom: 6
+    text: Inactivo
+
+  Button
+    id: enableBtn
+    anchors.bottom: parent.bottom
+    anchors.left: parent.left
+    width: 90
+    text: Activar
+
+  Button
+    id: defaultsBtn
+    anchors.bottom: parent.bottom
+    anchors.left: enableBtn.right
+    margin-left: 6
+    width: 130
+    text: Valores por defecto
+
+  Button
+    id: closeBtn
+    anchors.bottom: parent.bottom
+    anchors.right: parent.right
+    width: 70
+    text: Cerrar
+]])
+
+  g_ui.loadUIFromString([[
+MhSpellsWindow < MainWindow
+  !text: tr('War Healer Multi - Hechizos')
+  size: 490 270
+  @onEscape: self:hide()
+
+  Label
+    id: prof
+    anchors.top: parent.top
+    anchors.left: parent.left
+    anchors.right: parent.right
+    height: 18
+    color: #ffaa00
+    text: Editando: Knight
+
+  Panel
+    id: spells
+    anchors.top: prof.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 6
+    height: 82
+    layout:
+      type: verticalBox
+      spacing: 2
+
+  Label
+    id: lGap
+    anchors.top: spells.bottom
+    anchors.left: parent.left
+    margin-top: 8
+    width: 250
+    text: Pausa entre hechizos (ms, 0 = no)
+
+  SpinBox
+    id: spellGap
+    anchors.verticalCenter: lGap.verticalCenter
+    anchors.left: lGap.right
+    width: 60
+    minimum: 0
+    maximum: 5000
+    step: 100
+
+  VbHint
+    id: hint
+    anchors.top: lGap.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 8
+    text: Critico tiene prioridad absoluta en su rango. Fuerte va primero en su rango y, si esta en cooldown o sin mana, usa Normal. Hechizo vacio = apagado.
+
+  Button
+    id: closeBtn
+    anchors.bottom: parent.bottom
+    anchors.right: parent.right
+    width: 70
+    text: Cerrar
+]])
+
+  local kUI = UIx.scriptPanel("War Healer Multi")
+  local kWin = UI.createWindow('MhWindow', rootWidget)
+  kWin:hide()
+  -- Ventana secundaria de hechizos. Sus casillas se enlazan como si
+  -- estuvieran en la ventana principal (el resto del codigo no cambia).
+  local sWin = UI.createWindow('MhSpellsWindow', rootWidget)
+  sWin:hide()
+  kWin.spells   = sWin.spells
+  kWin.spellGap = sWin.spellGap
+  kWin.spellsBtn.onClick = function() UIx.toggleWindow(sWin) end
+  sWin.closeBtn.onClick = function() sWin:hide() end
+  local NEVER = -100000000
+  local lastStatus, lastActAt = "", NEVER
+  local function setStatus(t, c)
+    if t == lastStatus then return end
+    lastStatus = t
+    UIx.setLabel(kUI.status, t, c)
+    UIx.setLabel(kWin.status, t, c)
+  end
+  local function act(t, c) lastActAt = now; setStatus(t, c) end
+
+  -- Perfil que se ve/edita en la ventana (empieza en el que se usa)
+  local editKey = activeProfile()
+  local function E() return kc.profiles[editKey] end
+  local loading = false
+
+  -- ----- Uniones de la ventana (siempre escriben en el perfil editado) -----
+  local function bindSpin(w, getT, key)
+    w.onValueChange = function(_, v) if not loading then getT()[key] = v end end
+  end
+  kWin.healthItem.onItemChange = function(w) if not loading then E().health.id = w:getItemId() end end
+  kWin.manaItem.onItemChange   = function(w) if not loading then E().mana.id = w:getItemId() end end
+  bindSpin(kWin.healthHp,    function() return E().health end, "hp")
+  bindSpin(kWin.healthDelay, function() return E().health end, "delay")
+  bindSpin(kWin.manaMp,      function() return E().mana end,   "mp")
+  bindSpin(kWin.manaDelay,   function() return E().mana end,   "delay")
+  bindSpin(kWin.emergHp,       E, "emergHp")
+  bindSpin(kWin.specialWindow, E, "specialWindow")
+  bindSpin(kWin.specialRetry,  E, "specialRetry")
+  bindSpin(kWin.spellGap,      E, "spellGap")
+  kWin.modeKey:setText(kc.modeKey)
+  kWin.modeKey.onTextChange = function(w, t) kc.modeKey = t end
+
+  -- Filas de pociones especiales (3 de vida + 1 de mana)
+  local specialRows = {}
+  for i, d in ipairs(SPECIAL_DEF) do
+    local row = UI.createWidget('MhSpecialRow', kWin.specials)
+    row.name:setText(d.name)
+    local idx = i
+    row.item.onItemChange = function(w) if not loading then E().specials[idx].id = w:getItemId() end end
+    bindSpin(row.min, function() return E().specials[idx] end, "min")
+    bindSpin(row.max, function() return E().specials[idx] end, "max")
+    specialRows[i] = row
+  end
+  local mRow = UI.createWidget('MhSpecialRow', kWin.specials)
+  mRow.name:setText(MSPECIAL_DEF.name)
+  mRow.lMin:setText("MP de")
+  mRow.item.onItemChange = function(w) if not loading then E().manaSpecial.id = w:getItemId() end end
+  bindSpin(mRow.min, function() return E().manaSpecial end, "min")
+  bindSpin(mRow.max, function() return E().manaSpecial end, "max")
+
+  -- Filas de hechizos
+  local spellRows = {}
+  for _, d in ipairs(SPELL_DEF) do
+    local row = UI.createWidget('MhSpellRow', kWin.spells)
+    local key = d.key
+    row.name:setText(d.name)
+    row.words.onTextChange = function(w, t) if not loading then E().spells[key].words = t end end
+    bindSpin(row.min,   function() return E().spells[key] end, "min")
+    bindSpin(row.max,   function() return E().spells[key] end, "max")
+    bindSpin(row.delay, function() return E().spells[key] end, "delay")
+    bindSpin(row.mana,  function() return E().spells[key] end, "mana")
+    spellRows[key] = row
+  end
+
+  local function showHeader()
+    local use = activeProfile()
+    local f = kc.forceProfile
+    if f == "knight" or f == "paladin" or f == "mage" then
+      kWin.profInfo:setText("Usando: " .. PROF_NAME[use] .. " (fijo)")
+    else
+      kWin.profInfo:setText("Usando: AUTO (" .. PROF_NAME[use] .. ")")
+    end
+    kWin.profBtn:setText("Editando: " .. PROF_NAME[editKey])
+    sWin.prof:setText("Editando perfil: " .. PROF_NAME[editKey])
+    kWin.modeBtn:setText("Modo pociones: " .. (MODE_TXT[E().mode] or "VIDA"))
+  end
+
+  local function loadValues()
+    loading = true
+    local P = E()
+    kWin.healthItem:setItemId(P.health.id or 0)
+    kWin.healthHp:setValue(P.health.hp or 0)
+    kWin.healthDelay:setValue(P.health.delay or 200)
+    kWin.manaItem:setItemId(P.mana.id or 0)
+    kWin.manaMp:setValue(P.mana.mp or 0)
+    kWin.manaDelay:setValue(P.mana.delay or 200)
+    kWin.emergHp:setValue(P.emergHp or 0)
+    kWin.specialWindow:setValue(P.specialWindow or 400)
+    kWin.specialRetry:setValue(P.specialRetry or 300)
+    kWin.spellGap:setValue(P.spellGap or 0)
+    for i, row in ipairs(specialRows) do
+      local sp = P.specials[i]
+      row.lMin:setText(sp.by == "mp" and "MP de" or "HP de")
+      row.item:setItemId(sp.id or 0)
+      row.min:setValue(sp.min or 0)
+      row.max:setValue(sp.max or 0)
+    end
+    mRow.item:setItemId(P.manaSpecial.id or 0)
+    mRow.min:setValue(P.manaSpecial.min or 0)
+    mRow.max:setValue(P.manaSpecial.max or 0)
+    for key, row in pairs(spellRows) do
+      local s = P.spells[key]
+      row.words:setText(s.words or "")
+      row.min:setValue(s.min or 0)
+      row.max:setValue(s.max or 0)
+      row.delay:setValue(s.delay or 1000)
+      row.mana:setValue(s.mana or 0)
+    end
+    loading = false
+    showHeader()
+  end
+  loadValues()
+
+  kWin.profInfo.onClick = function()
+    local order = {"auto", "knight", "paladin", "mage"}
+    local i = 1
+    for n, p in ipairs(order) do if p == kc.forceProfile then i = n end end
+    kc.forceProfile = order[(i % #order) + 1]
+    editKey = activeProfile()
+    loadValues()
+  end
+
+  kWin.profBtn.onClick = function()
+    local i = 1
+    for n, p in ipairs(PROFILES) do if p == editKey then i = n end end
+    editKey = PROFILES[(i % #PROFILES) + 1]
+    loadValues()
+  end
+
+  local function nextMode(P)
+    local i = 1
+    for n, m in ipairs(MODES) do if m == P.mode then i = n end end
+    P.mode = MODES[(i % #MODES) + 1]
+  end
+  kWin.modeBtn.onClick = function()
+    nextMode(E())
+    showHeader()
+  end
+
+  local confirmUntil = 0
+  kWin.defaultsBtn.onClick = function()
+    if now > confirmUntil then
+      confirmUntil = now + 3000
+      kWin.defaultsBtn:setText("Confirmar?")
+      schedule(3000, function() kWin.defaultsBtn:setText("Valores por defecto") end)
+      return
+    end
+    confirmUntil = 0
+    kWin.defaultsBtn:setText("Valores por defecto")
+    setTo(E(), defaults(editKey))   -- solo el perfil que estas editando
+    loadValues()
+  end
+  kWin.closeBtn.onClick = function() kWin:hide(); sWin:hide() end
+  kUI.setupBtn.onClick = function()
+    UIx.toggleWindow(kWin, function()
+      editKey = activeProfile()
+      loadValues()
+    end)
+  end
+
+  local function idleText()
+    local pk = activeProfile()
+    return "Activo - " .. PROF_NAME[pk] .. " - " .. (MODE_TXT[kc.profiles[pk].mode] or "VIDA")
+  end
+  UIx.bindSwitch(kc, kUI.switch, kWin.enableBtn, function(v)
+    if v then setStatus(idleText(), "#66ff66") else setStatus("Inactivo", "#888888") end
+  end)
+
+  -- Hotkey: cambia el modo del perfil que se esta usando
+  local function normKey(s)
+    local r = (s or ""):lower():gsub("%s", "")
+    return r
+  end
+  pcall(function()
+    onKeyDown(function(keys)
+      if not kc.enabled then return end
+      local k = normKey(kc.modeKey)
+      if k == "" or normKey(keys) ~= k then return end
+      local pk = activeProfile()
+      nextMode(kc.profiles[pk])
+      if pk == editKey then showHeader() end
+      act("Modo pociones: " .. MODE_TXT[kc.profiles[pk].mode], "#88ccff")
+    end)
+  end)
+
+  local function otherHealerOn()
+    local t = storage.warHealerV9
+    if type(t) == "table" and t.enabled == true then return "War Healer" end
+    local k = storage.pzKinaHealerV1
+    if type(k) == "table" and k.enabled == true then return "Kina War Healer" end
+    return nil
+  end
+  local function inRange(v, a, b) return v >= (a or 0) and v <= (b or -1) end
+  local function ready(last, delay) return now - last >= (delay or 0) end
+  local function myMana()
+    local ok, m = pcall(function() return mana() end)
+    return (ok and type(m) == "number") and m or 0
+  end
+
+  local lastHealth, lastMana, lastSpecialTry, lastMSpecTry = NEVER, NEVER, NEVER, NEVER
+  local specialIdx, specialStart = nil, 0
+  local mSpecIdx, mSpecStart = nil, 0
+  local lastSpell = {ultimate = NEVER, gran = NEVER, mort = NEVER}
+  local lastAnySpell = NEVER
+  local lastPk = nil
+  local hpSamples = {}      -- para detectar caida rapida de HP
+
+  local function cast(P, key)
+    local s = P.spells[key]
+    local w = trim(s.words or ""):lower()
+    if w == "" or not ready(lastSpell[key], s.delay) then return false end
+    if (s.mana or 0) > 0 and myMana() < s.mana then
+      if now - lastActAt > 600 then act("Sin mana para " .. w, "#ffaa44") end
+      return false
+    end
+    say(w)
+    lastSpell[key] = now
+    lastAnySpell = now
+    Shared.lastSelfHeal = now
+    act("Hechizo: " .. w, "#88ff88")
+    return true
+  end
+
+  local function usePotion(id, label, color)
+    useWith(id, player)
+    Shared.lastSelfPotion = now
+    Shared.lastUseId, Shared.lastUseAt = id, now
+    if label and now - lastActAt > 600 then act(label, color) end
+  end
+
+  macro(100, function()
+    if not kc.enabled or not g_game.isOnline() then return end
+    local other = otherHealerOn()
+    if other then
+      setStatus("Pausado: '" .. other .. "' activo", "#ffaa44")
+      return
+    end
+    local hp = hppercent()
+    if not hp or hp <= 0 then return end
+    local mp = manapercent() or 100
+
+    local pk = activeProfile()
+    local P = kc.profiles[pk]
+    if pk ~= lastPk then
+      -- cambio de personaje / vocacion: empezar limpio
+      lastPk = pk
+      lastHealth, lastMana, lastSpecialTry, lastMSpecTry = NEVER, NEVER, NEVER, NEVER
+      specialIdx, mSpecIdx = nil, nil
+      lastSpell = {ultimate = NEVER, gran = NEVER, mort = NEVER}
+      lastAnySpell = NEVER
+    end
+
+    -- Emergencia: HP bajo el limite o cayendo 10% o mas en 1 segundo
+    table.insert(hpSamples, {t = now, hp = hp})
+    while #hpSamples > 0 and now - hpSamples[1].t > 1000 do table.remove(hpSamples, 1) end
+    local top = hp
+    for _, smp in ipairs(hpSamples) do if smp.hp > top then top = smp.hp end end
+    local fastDrop = (top - hp) >= 10
+    local emerg = hp <= (P.emergHp or 0) or fastDrop
+
+    -- ===== CANAL DE HECHIZOS =====
+    local S = P.spells
+    if ready(lastAnySpell, P.spellGap) then
+      if trim(S.ultimate.words or "") ~= "" and inRange(hp, S.ultimate.min, S.ultimate.max) then
+        -- Zona critica: solo el hechizo critico (no le roba el exhaust)
+        cast(P, "ultimate")
+      else
+        local done = false
+        if inRange(hp, S.gran.min, S.gran.max) then done = cast(P, "gran") end
+        if not done and inRange(hp, S.mort.min, S.mort.max) then cast(P, "mort") end
+      end
+    end
+
+    -- ===== CANAL DE POCIONES =====
+    local hold = EquipCore.holdPotion(hp)
+
+    -- 1) Especial de vida por rango de HP (prioridad sobre todo)
+    local want, wantIdx
+    for i, sp in ipairs(P.specials) do
+      if sp.by ~= "mp" and (sp.id or 0) > 0 and inRange(hp, sp.min, sp.max) then
+        want, wantIdx = sp, i
+        break
+      end
+    end
+    if wantIdx ~= specialIdx then
+      specialIdx = wantIdx
+      specialStart = now
+      lastSpecialTry = NEVER
+    end
+    if want and now - specialStart <= (P.specialWindow or 400) then
+      if ready(lastSpecialTry, P.specialRetry) and not hold then
+        usePotion(want.id)
+        lastSpecialTry = now
+        act("Pocion " .. SPECIAL_DEF[wantIdx].name, "#88ccff")
+      end
+      return
+    end
+
+    -- 2) Especiales de mana por rango de MP (en el Mago: Inmortal y
+    --    Adrenalina; en todos: Rec. Mana). Gana la primera de la lista.
+    local ms, msIdx, msName
+    for i, sp in ipairs(P.specials) do
+      if sp.by == "mp" and (sp.id or 0) > 0 and inRange(mp, sp.min, sp.max) then
+        ms, msIdx, msName = sp, i, SPECIAL_DEF[i].name
+        break
+      end
+    end
+    if not ms then
+      local rm = P.manaSpecial
+      if (rm.id or 0) > 0 and inRange(mp, rm.min, rm.max) then
+        ms, msIdx, msName = rm, 0, MSPECIAL_DEF.name
+      end
+    end
+    if msIdx ~= mSpecIdx then
+      mSpecIdx = msIdx
+      mSpecStart = now
+      lastMSpecTry = NEVER
+    end
+    local msActive = ms ~= nil and now - mSpecStart <= (P.specialWindow or 400)
+
+    -- 3) Vida o mana segun el modo
+    local h, m = P.health, P.mana
+    -- Si el HP cae rapido, vida aunque no haya llegado a su limite
+    local lifeWant = (h.id or 0) > 0 and (hp <= (h.hp or 0) or (fastDrop and hp < 95))
+    local manaWant = msActive or ((m.id or 0) > 0 and mp <= (m.mp or 0))
+    local choice
+    if P.mode == "mana" then
+      if lifeWant and emerg then choice = "life"
+      elseif manaWant then choice = "mana"
+      elseif lifeWant then choice = "life" end
+    elseif P.mode == "auto" then
+      -- AUTO: vida primero. Mana primero SOLO si la mana esta muy baja
+      -- (menos de la mitad de tu limite) y la vida NO esta en emergencia.
+      local manaVeryLow = msActive or ((m.id or 0) > 0 and mp <= (m.mp or 0) / 2)
+      if lifeWant and emerg then
+        choice = "life"
+      elseif manaWant and manaVeryLow then
+        choice = "mana"
+      elseif lifeWant then
+        choice = "life"
+      elseif manaWant then
+        choice = "mana"
+      end
+    else
+      if lifeWant then choice = "life" elseif manaWant then choice = "mana" end
+    end
+
+    if choice == "life" then
+      if ready(lastHealth, h.delay) and not hold then
+        usePotion(h.id, "Pocion de vida", "#88ff88")
+        lastHealth = now
+      end
+    elseif choice == "mana" then
+      if msActive then
+        if ready(lastMSpecTry, P.specialRetry) and not hold then
+          usePotion(ms.id)
+          lastMSpecTry = now
+          act("Pocion " .. msName, "#88ccff")
+        end
+      elseif ready(lastMana, m.delay) and not hold then
+        usePotion(m.id, "Pocion de mana", "#88ccff")
+        lastMana = now
+      end
+    end
+
+    if now - lastActAt > 2000 then setStatus(idleText(), "#66ff66") end
+  end)
+end
+
 endSection(__sec)
 __sec = startSection("PvP")
 
