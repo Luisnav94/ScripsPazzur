@@ -11933,11 +11933,13 @@ do
   -- Iconos de solo texto: caja chica para que queden juntos
   local ICON_W, ICON_H = 52, 30
   local icons = {}
+  local createdAt = now or 0
+  local function loading() return (now or 0) - createdAt < 2000 end
 
   -- Orden inicial compacto en 2 columnas a la DERECHA del mapa (lejos
   -- de USE / ATTACK / FOLLOW / LOOK de la app). Se aplica UNA vez; despues
   -- puedes arrastrarlos y vBot guarda donde los dejes.
-  local COL1, COL2, ROW0, STEP = 0.27, 0.37, 0.14, 0.085
+  local COL1, COL2, ROW0, STEP = 0.09, 0.16, 0.14, 0.085
   local ORDER = {
     {"pzIcoEquip", "pzIcoEquipMode"},
     {"pzIcoSet",   "pzIcoSetMode"},
@@ -11947,7 +11949,7 @@ do
     {"pzIcoExiva", "pzIcoParty"},
   }
   pcall(function()
-    if storage.pzIconsLayoutV3 then return end
+    if storage.pzIconsLayoutV4 then return end
     local cfg = storage._icons
     if type(cfg) == "table" then
       -- solo si vBot guarda posiciones como fraccion (0..1) del mapa
@@ -11961,12 +11963,12 @@ do
           cfg[id].y = ROW0 + (r - 1) * STEP
         end
       end
-      storage.pzIconsLayoutV3 = true
+      storage.pzIconsLayoutV4 = true
     end
   end)
   local function fit(w) pcall(function() w:setSize({width = ICON_W, height = ICON_H}) end) end
 
-  local ON_COLOR, OFF_COLOR = "#66ff66", "#d8d8d8"
+  local ON_COLOR, OFF_COLOR = "#1fae3c", "#6ec6ff"
   local function setIconOn(w, v)
     pcall(function() w.setOn(v) end)
     pcall(function() w.text:setColor(v and ON_COLOR or OFF_COLOR) end)
@@ -11979,10 +11981,12 @@ do
   local function toggleIcon(id, label, getConf)
     local ok, w = pcall(function()
       return addIcon(id, {text = label, switchable = true, movable = true}, function(widget, isOn)
+        if loading() then return end
         local c = getConf()
         if not c then return end
+        local want = not (c.enabled == true)     -- invierte el estado real
         local apply = UIx.applyByConf[c]
-        if apply then apply(isOn) else c.enabled = isOn end
+        if apply then apply(want) else c.enabled = want end
       end)
     end)
     if ok and w then
@@ -11994,7 +11998,9 @@ do
   -- Icono de una sola accion (no queda encendido)
   local function actionIcon(id, label, fn)
     local ok, w = pcall(function()
-      return addIcon(id, {text = label, switchable = false, movable = true}, function() pcall(fn) end)
+      return addIcon(id, {text = label, switchable = false, movable = true}, function()
+        if not loading() then pcall(fn) end
+      end)
     end)
     if ok and w then fit(w) end
     return ok and w or nil
@@ -12018,7 +12024,8 @@ do
   local caveIcon
   local okc, cw = pcall(function()
     return addIcon("pzIcoCave", {text = "Cave\nBot", switchable = true, movable = true}, function(widget, isOn)
-      pcall(function() if isOn then CaveBot.setOn() else CaveBot.setOff() end end)
+      if loading() then return end
+      pcall(function() if CaveBot.isOn() then CaveBot.setOff() else CaveBot.setOn() end end)
     end)
   end)
   if okc and cw then
@@ -12047,9 +12054,10 @@ do
   end
   local okw, chw = pcall(function()
     return addIcon("pzIcoChase", {text = "Chase", switchable = true, movable = true}, function(widget, isOn)
+      if loading() then return end
       local t = storage.warChaseV3
       if type(t) ~= "table" then return end
-      if isOn then
+      if chaseMode() == 3 then      -- apagado -> encender
         chaseClickUntil((t.lastOnMode == 1 or t.lastOnMode == 2) and t.lastOnMode or 1)
       else
         if chaseMode() ~= 3 then t.lastOnMode = chaseMode() end
