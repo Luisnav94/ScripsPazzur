@@ -7,7 +7,7 @@
 --
 --  CAMBIOS v74
 --   - NUEVO: iconos en pantalla (Android y PC) para Equipo Auto, su
---     Modo, Set Pazzur, Anti-Push, CaveBot, Dynamic Lure, War Chase,
+--     Modo, Set Pazzur y su Modo, Anti-Push, CaveBot, Dynamic Lure, War Chase,
 --     Exiva (abre su Config), Exani Hur y Party Support.
 --   - Anti-Push: SOLO tira monedas y comida apilable. La casilla de
 --     moneda solo acepta gold/platinum/crystal y nunca tira equipo
@@ -7747,6 +7747,7 @@ PzSetWindow < MainWindow
   end
   updateMode()
   pUI.modeBtn.onClick = toggleMode
+  UIx.setToggleMode = toggleMode   -- icono de modo del Set Pazzur
   pWin.modeBtn.onClick = toggleMode
   pWin.closeBtn.onClick = function() pWin:hide() end
   pUI.setupBtn.onClick = function() UIx.toggleWindow(pWin) end
@@ -11929,8 +11930,37 @@ endSection(__sec)
 --  que la pestana y el icono siempre muestran lo mismo.
 -- #####################################################################
 do
-  local ICON_SIZE = 46   -- ni muy grande ni muy chico (vBot usa ~50)
+  -- Iconos de solo texto: caja chica para que queden juntos
+  local ICON_W, ICON_H = 44, 30
   local icons = {}
+
+  -- Orden inicial compacto en 2 columnas a la DERECHA del mapa (lejos
+  -- de USE / ATTACK / FOLLOW / LOOK de la app). Se aplica UNA vez; despues
+  -- puedes arrastrarlos y vBot guarda donde los dejes.
+  local LAYOUT = {
+    pzIcoEquip = {0.80, 0.16}, pzIcoEquipMode = {0.90, 0.16},
+    pzIcoSet   = {0.80, 0.23}, pzIcoSetMode   = {0.90, 0.23},
+    pzIcoPush  = {0.80, 0.30}, pzIcoCave      = {0.90, 0.30},
+    pzIcoLure  = {0.80, 0.37}, pzIcoChase     = {0.90, 0.37},
+    pzIcoExiva = {0.80, 0.44}, pzIcoHur       = {0.90, 0.44},
+    pzIcoParty = {0.80, 0.51},
+  }
+  pcall(function()
+    if storage.pzIconsLayoutV2 then return end
+    local cfg = storage._icons
+    -- solo si vBot guarda posiciones como fraccion (0..1) del mapa
+    if type(cfg) == "table" then
+      for _, v in pairs(cfg) do
+        if type(v) == "table" and ((tonumber(v.x) or 0) > 1 or (tonumber(v.y) or 0) > 1) then return end
+      end
+      for id, xy in pairs(LAYOUT) do
+        cfg[id] = type(cfg[id]) == "table" and cfg[id] or {}
+        cfg[id].x, cfg[id].y = xy[1], xy[2]
+      end
+      storage.pzIconsLayoutV2 = true
+    end
+  end)
+  local function fit(w) pcall(function() w:setSize({width = ICON_W, height = ICON_H}) end) end
 
   local function setIconOn(w, v)
     pcall(function() w.setOn(v) end)
@@ -11950,7 +11980,7 @@ do
       end)
     end)
     if ok and w then
-      pcall(function() w:setSize({width = ICON_SIZE, height = ICON_SIZE}) end)
+      fit(w)
       table.insert(icons, {w = w, get = function() local c = getConf(); return c and c.enabled == true end})
     end
     return ok and w or nil
@@ -11960,7 +11990,7 @@ do
     local ok, w = pcall(function()
       return addIcon(id, {text = label, switchable = false, movable = true}, function() pcall(fn) end)
     end)
-    if ok and w then pcall(function() w:setSize({width = ICON_SIZE, height = ICON_SIZE}) end) end
+    if ok and w then fit(w) end
     return ok and w or nil
   end
 
@@ -11973,6 +12003,9 @@ do
     if UIx.equipToggleMode then UIx.equipToggleMode() end
   end)
   toggleIcon("pzIcoSet", "Set\nPazzur", byKey("pzSmartSetV1"))
+  local setModeIcon = actionIcon("pzIcoSetMode", "Set\nModo", function()
+    if UIx.setToggleMode then UIx.setToggleMode() end
+  end)
   toggleIcon("pzIcoPush", "Anti\nPush", byTitle("Safe Anti-Push"))
 
   -- CAVE
@@ -11984,7 +12017,7 @@ do
   end)
   if okc and cw then
     caveIcon = cw
-    pcall(function() cw:setSize({width = ICON_SIZE, height = ICON_SIZE}) end)
+    fit(cw)
     table.insert(icons, {w = cw, get = function()
       local ok, v = pcall(function() return CaveBot.isOn() end)
       return ok and v == true
@@ -12007,7 +12040,7 @@ do
   toggleIcon("pzIcoParty", "Party\nSupport", byTitle("Party Support"))
 
   -- Mantener los iconos iguales a las pestanas (y el texto del modo)
-  local lastMode, lastChase
+  local lastMode, lastChase, lastSetMode
   macro(300, function()
     for _, ic in ipairs(icons) do
       local v = ic.get()
@@ -12015,8 +12048,13 @@ do
     end
     if chaseIcon then
       local wm = type(storage.warChaseV3) == "table" and storage.warChaseV3.mode or 0
-      local txt = ({[1] = "NORMAL", [2] = "PISOS", [3] = "STOP"})[wm] or "?"
+      local txt = ({[1] = "NORM", [2] = "PISOS", [3] = "STOP"})[wm] or "?"
       if txt ~= lastChase then lastChase = txt; setIconText(chaseIcon, "Chase\n" .. txt) end
+    end
+    if setModeIcon then
+      local sm = type(storage.pzSmartSetV1) == "table" and storage.pzSmartSetV1.mode or "smart"
+      local st = (sm == "defense") and "DEF" or "INTEL"
+      if st ~= lastSetMode then lastSetMode = st; setIconText(setModeIcon, "Set\n" .. st) end
     end
     if modeIcon then
       local m = type(storage.equipAutoV2) == "table" and storage.equipAutoV2.mode or "?"
