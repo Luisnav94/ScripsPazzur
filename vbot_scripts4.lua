@@ -12099,9 +12099,27 @@ do
 
   -- Alarma PK (Telegram) y Recoger Todo
   toggleIcon("pzIcoAlarm", "Alarma\nPK", byTitle("Alarma PK"))
-  actionIcon("pzIcoPick", "Recoger", function()
-    if UIx.pickAllStart then UIx.pickAllStart() end
+  -- Recoger: encender (y recoger ya) / apagar
+  local okp, pkw = pcall(function()
+    return addIcon("pzIcoPick", {text = "Recoger", switchable = true, movable = true}, function()
+      if loading() then return end
+      local c = storage.pickAllV1
+      if type(c) ~= "table" then return end
+      if c.enabled == true then
+        local apply = UIx.applyByConf[c]
+        if apply then apply(false) else c.enabled = false end
+      elseif UIx.pickAllStart then
+        UIx.pickAllStart()
+      end
+    end)
   end)
+  if okp and pkw then
+    fit(pkw)
+    table.insert(icons, {w = pkw, get = function()
+      local c = storage.pickAllV1
+      return type(c) == "table" and c.enabled == true
+    end})
+  end
   actionIcon("pzIcoExiva", "Exiva", function()
     local p = UIx.panels["Exiva en minimapa"]
     if p and p.setupBtn and p.setupBtn.onClick then p.setupBtn.onClick() end
