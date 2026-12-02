@@ -7,7 +7,8 @@
 --
 --  CAMBIOS v74
 --   - NUEVO: iconos en pantalla (Android y PC) para Equipo Auto, su
---     Modo, Set Pazzur y su Modo, War Chase ON/OFF y su Modo, Anti-Push, CaveBot, Dynamic Lure, War Chase,
+--     Modo, Set Pazzur y su Modo, War Chase ON/OFF y su Modo, Alarma
+--     PK, Recoger Todo, Anti-Push, CaveBot, Dynamic Lure, War Chase,
 --     Exiva (abre su Config), Exani Hur y Party Support.
 --   - Anti-Push: SOLO tira monedas y comida apilable. La casilla de
 --     moneda solo acepta gold/platinum/crystal y nunca tira equipo
@@ -30,7 +31,7 @@
 --     lootear usa el Looting del TargetBot de vBot.
 --   - NUEVO "Recoger Todo" (pestana PvP): saca todo de los cuerpos que
 --     ya esten abiertos y recoge items del piso. Con hotkey, boton o
---     automatico. Nunca toca locker/depot/cofres y no actua en PZ.
+--     automatico. Nunca toca locker/depot/cofres; funciona en PZ.
 --     Respeta el exhaust de pociones y los cambios de set. Guarda solo
 --     en la mochila elegida (o la principal) y nunca saca de tus mochilas.
 --
@@ -4290,7 +4291,7 @@ do
   local following = false
   local sameFloorAt = 0
 
-  macro(150, "War Chase PvP (modos)", function()
+  UIx.chaseMacro = macro(150, "War Chase PvP (modos)", function()
     if wc.mode == M_STOP then
       if active then active = false; setChase(prevMode or STAND); cancelFollow(); following=false end
       if wcTarget then Shared.followTarget = nil; wcTarget = nil end
@@ -11409,7 +11410,7 @@ endSection(__sec)
 -- 15. PVP - RECOGER TODO (cuerpos y piso)
 --  - Saca TODO de los cuerpos que ya esten abiertos (los abre tu, el
 --    follow o el target). Solo cuerpos: nunca locker, depot, cofres ni
---    buzones, y no actua en zona protegida.
+--    buzones. Funciona tambien en zona protegida (depot).
 --  - Recoge los items que esten tirados en el piso.
 --  - Se usa con hotkey o con el boton "Recoger ahora". Opcional:
 --    modo automatico (solo cuando no estas atacando).
@@ -11651,6 +11652,14 @@ PickAllWindow < MainWindow
     setSt("Recogiendo...", "#88ccff")
   end
   pWin.nowBtn.onClick = startJob
+  -- Icono en pantalla: lo enciende si hace falta y recoge
+  UIx.pickAllStart = function()
+    if not rc.enabled then
+      local apply = UIx.applyByConf[rc]
+      if apply then apply(true) else rc.enabled = true end
+    end
+    startJob()
+  end
 
   UIx.bindSwitch(rc, pUI.switch, pWin.enableBtn, function(v)
     if not v then job = nil end
@@ -11829,11 +11838,6 @@ PickAllWindow < MainWindow
 
   macro(100, function()
     if not rc.enabled or not g_game.isOnline() then return end
-    if Shared.inPz() then
-      if job then job = nil; setSt("En zona protegida: no recoge", "#ffaa44") end
-      return
-    end
-
     -- Modo automatico: arranca solo si hay algo y no estas atacando
     if not job and rc.auto and not attacking() then
       if (rc.corpses and openCorpseWork()) or findFloor() then
@@ -11947,9 +11951,10 @@ do
     {"pzIcoLure",  "pzIcoHur"},
     {"pzIcoChase", "pzIcoChaseMode"},
     {"pzIcoExiva", "pzIcoParty"},
+    {"pzIcoAlarm", "pzIcoPick"},
   }
   pcall(function()
-    if storage.pzIconsLayoutV4 then return end
+    if storage.pzIconsLayoutV5 then return end
     local cfg = storage._icons
     if type(cfg) == "table" then
       -- solo si vBot guarda posiciones como fraccion (0..1) del mapa
@@ -11963,7 +11968,7 @@ do
           cfg[id].y = ROW0 + (r - 1) * STEP
         end
       end
-      storage.pzIconsLayoutV4 = true
+      storage.pzIconsLayoutV5 = true
     end
   end)
   local function fit(w) pcall(function() w:setSize({width = ICON_W, height = ICON_H}) end) end
@@ -12052,26 +12057,45 @@ do
       p.setupBtn.onClick()
     end
   end
+  local function chaseOn()
+    local m = UIx.chaseMacro
+    local ok, v = pcall(function() return m.isOn() end)
+    return ok and v == true and chaseMode() ~= 3
+  end
   local okw, chw = pcall(function()
     return addIcon("pzIcoChase", {text = "Chase", switchable = true, movable = true}, function(widget, isOn)
       if loading() then return end
-      local t = storage.warChaseV3
-      if type(t) ~= "table" then return end
-      if chaseMode() == 3 then      -- apagado -> encender
-        chaseClickUntil((t.lastOnMode == 1 or t.lastOnMode == 2) and t.lastOnMode or 1)
-      else
-        if chaseMode() ~= 3 then t.lastOnMode = chaseMode() end
+      local t, m = storage.warChaseV3, UIx.chaseMacro
+      if type(t) ~= "table" or not m then return end
+      if chaseOn() then
+        -- apagar: STOP un instante (suelta el follow) y luego el interruptor
+        t.lastOnMode = chaseMode()
         chaseClickUntil(3)
+        pcall(function() schedule(400, function()
+          pcall(function() m.setOff() end)
+          chaseClickUntil((t.lastOnMode == 1 or t.lastOnMode == 2) and t.lastOnMode or 1)
+        end) end)
+      else
+        if chaseMode() == 3 then
+          chaseClickUntil((t.lastOnMode == 1 or t.lastOnMode == 2) and t.lastOnMode or 1)
+        end
+        pcall(function() m.setOn() end)
       end
     end)
   end)
   if okw and chw then
     fit(chw)
-    table.insert(icons, {w = chw, get = function() return chaseMode() ~= 3 end})
+    table.insert(icons, {w = chw, get = chaseOn})
   end
   local chaseIcon = actionIcon("pzIcoChaseMode", "Chase", function()
     -- alterna NORMAL <-> PISOS (si esta apagado, lo enciende en NORMAL)
     chaseClickUntil(chaseMode() == 1 and 2 or 1)
+  end)
+
+  -- Alarma PK (Telegram) y Recoger Todo
+  toggleIcon("pzIcoAlarm", "Alarma\nPK", byTitle("Alarma PK"))
+  actionIcon("pzIcoPick", "Recoger", function()
+    if UIx.pickAllStart then UIx.pickAllStart() end
   end)
   actionIcon("pzIcoExiva", "Exiva", function()
     local p = UIx.panels["Exiva en minimapa"]
