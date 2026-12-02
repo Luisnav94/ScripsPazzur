@@ -11953,23 +11953,28 @@ do
     {"pzIcoExiva", "pzIcoParty"},
     {"pzIcoAlarm", "pzIcoPick"},
   }
+  -- Se aplica si nunca se acomodaron en este personaje, o si a alguno
+  -- de estos iconos le falta posicion. (vBot guarda la posicion como
+  -- fraccion del mapa en storage._icons; es por personaje.)
   pcall(function()
-    if storage.pzIconsLayoutV5 then return end
+    if type(storage._icons) ~= "table" then storage._icons = {} end
     local cfg = storage._icons
-    if type(cfg) == "table" then
-      -- solo si vBot guarda posiciones como fraccion (0..1) del mapa
-      for _, v in pairs(cfg) do
-        if type(v) == "table" and ((tonumber(v.x) or 0) > 1 or (tonumber(v.y) or 0) > 1) then return end
+    local missing = false
+    for _, pair in ipairs(ORDER) do
+      for _, id in ipairs(pair) do
+        local c = cfg[id]
+        if type(c) ~= "table" or type(c.x) ~= "number" or type(c.y) ~= "number" then missing = true end
       end
-      for r, pair in ipairs(ORDER) do
-        for c, id in ipairs(pair) do
-          cfg[id] = type(cfg[id]) == "table" and cfg[id] or {}
-          cfg[id].x = (c == 1) and COL1 or COL2
-          cfg[id].y = ROW0 + (r - 1) * STEP
-        end
-      end
-      storage.pzIconsLayoutV5 = true
     end
+    if storage.pzIconsLayoutV6 and not missing then return end
+    for r, pair in ipairs(ORDER) do
+      for c, id in ipairs(pair) do
+        cfg[id] = type(cfg[id]) == "table" and cfg[id] or {}
+        cfg[id].x = (c == 1) and COL1 or COL2
+        cfg[id].y = ROW0 + (r - 1) * STEP
+      end
+    end
+    storage.pzIconsLayoutV6 = true
   end)
   local function fit(w) pcall(function() w:setSize({width = ICON_W, height = ICON_H}) end) end
 
