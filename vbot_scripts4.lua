@@ -1,9 +1,17 @@
 -- =====================================================================
---  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 73)
+--  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 74)
 --  vBot 4.8 / OTCv8
 --
 --  - Cada seccion va en su propio bloque "do ... end".
 --  - Todos estos scripts se colocan AL PRINCIPIO de cada pestana.
+--
+--  CAMBIOS v74
+--   - NUEVO: iconos en pantalla (Android y PC) para Equipo Auto, su
+--     Modo, Set Pazzur, Anti-Push, CaveBot, Dynamic Lure, War Chase,
+--     Exiva (abre su Config), Exani Hur y Party Support.
+--   - Anti-Push: SOLO tira monedas y comida apilable. La casilla de
+--     moneda solo acepta gold/platinum/crystal y nunca tira equipo
+--     aunque se arrastre por error a su Config.
 --
 --  CAMBIOS v73
 --   - NUEVO "War Healer Multi" (pestana HP, debajo del Kina): healer
@@ -25,13 +33,6 @@
 --     automatico. Nunca toca locker/depot/cofres y no actua en PZ.
 --     Respeta el exhaust de pociones y los cambios de set. Guarda solo
 --     en la mochila elegida (o la principal) y nunca saca de tus mochilas.
---
---  CAMBIOS v70
---   - Auto Loot mas rapido en pelea: lootea al instante los cuerpos
---     pegados y deja los lejanos para cuando termina la pelea (antes
---     intentaba caminar en plena pelea, perdia tiempo y los soltaba).
---     Va al cuerpo MAS CERCANO primero, los que fallan vuelven a la cola
---     y ya lootea bien 2 mobs iguales muertos en el mismo sqm.
 --
 --  INDICE  (pestana - script)
 --   MAIN   - 0. Profesion | 1. Exercise Trainer | 2. Smart Imbue
@@ -130,9 +131,11 @@ VbScriptPanel < Panel
 local UIx = {}
 
 -- Panel estandar en la pestana: interruptor + Config + estado
+UIx.panels, UIx.applyByConf, UIx.byTitle = {}, {}, {}
 function UIx.scriptPanel(title)
   local p = setupUI("VbScriptPanel\n  height: 38")
   p.switch:setText(title)
+  UIx.panels[title] = p
   return p
 end
 
@@ -164,6 +167,10 @@ function UIx.bindSwitch(conf, sw, btn, onChange)
   sw.onClick = function() apply(not conf.enabled) end
   if btn then btn.onClick = function() apply(not conf.enabled) end end
   apply(conf.enabled == true)
+  UIx.applyByConf[conf] = apply   -- para los iconos en pantalla
+  for title, pnl in pairs(UIx.panels) do
+    if pnl.switch == sw then UIx.byTitle[title] = {apply = apply, conf = conf} end
+  end
   return apply
 end
 
@@ -3794,6 +3801,7 @@ EquipPvpWindow < MainWindow
   updateMode()
   eUI.modeBtn.onClick  = toggleMode
   eWin.modeBtn.onClick = toggleMode
+  UIx.equipToggleMode = toggleMode   -- icono de modo
   eWin.closeBtn.onClick = function() eWin:hide() end
   eUI.setupBtn.onClick = function() UIx.toggleWindow(eWin) end
 
@@ -5806,6 +5814,7 @@ local GOLD_ID     = 3031
 local FOOD_ID     = 3577
 local PLATINUM_ID = 3035
 local CRYSTAL_ID  = 3043
+local COIN_OK = {[GOLD_ID] = true, [PLATINUM_ID] = true, [CRYSTAL_ID] = true}
 
 if type(storage[APK]) ~= "table" then
   storage[APK] = {
@@ -6056,7 +6065,14 @@ local function setApStatus(text, color)
 end
 
 apWin.coinItem:setItemId(ap.coinId or GOLD_ID)
-apWin.coinItem.onItemChange = function(w) ap.coinId = w:getItemId() end
+apWin.coinItem.onItemChange = function(w)
+  local id = w:getItemId()
+  if id ~= 0 and not COIN_OK[id] then
+    w:setItemId(ap.coinId or GOLD_ID)   -- no se acepta: no es moneda
+    return
+  end
+  ap.coinId = id
+end
 apWin.foodItem:setItemId(ap.foodId or FOOD_ID)
 apWin.foodItem.onItemChange = function(w) ap.foodId = w:getItemId() end
 
@@ -6105,7 +6121,8 @@ end
 -- IDs que el script puede tirar, por prioridad
 local function dropList()
   local list = {}
-  if ap.useCoins and (ap.coinId or 0) > 0 then table.insert(list, ap.coinId) end
+  -- Seguridad: la casilla de moneda solo acepta gold/platinum/crystal
+  if ap.useCoins and COIN_OK[ap.coinId or 0] then table.insert(list, ap.coinId) end
   if ap.useFood and (ap.foodId or 0) > 0 then table.insert(list, ap.foodId) end
   if ap.useCoins and ap.coinId ~= PLATINUM_ID then table.insert(list, PLATINUM_ID) end
   return list
@@ -6157,6 +6174,13 @@ macro(100, function()
   for _, id in ipairs(list) do
     if not onTile[id] then
       local item = findItem(id)
+      -- Seguridad: NUNCA tirar algo que no sea apilable (equipo, items
+      -- buenos). Monedas y comida siempre son apilables.
+      local okS, stack = pcall(function() return item and item:isStackable() end)
+      if item and not (okS and stack) then
+        setApStatus("Item " .. id .. " no apilable: no lo tiro (revisa Config)", "#ff6666")
+        item = nil
+      end
       if item then
         g_game.move(item, p, 1)
         lastDrop = now
@@ -11896,6 +11920,110 @@ PickAllWindow < MainWindow
   end)
 end
 endSection(__sec)
+
+-- #####################################################################
+-- ICONOS EN PANTALLA (para Android y PC)
+--  Botones sobre el juego para encender/apagar sin abrir el bot. Se
+--  pueden arrastrar a donde quieras (vBot guarda su posicion).
+--  Verde = encendido. Usan los mismos interruptores de cada script, asi
+--  que la pestana y el icono siempre muestran lo mismo.
+-- #####################################################################
+do
+  local ICON_SIZE = 46   -- ni muy grande ni muy chico (vBot usa ~50)
+  local icons = {}
+
+  local function setIconOn(w, v)
+    pcall(function() w.setOn(v) end)
+  end
+  local function setIconText(w, t)
+    pcall(function() w.text:setText(t) end)
+  end
+
+  -- Icono de encender/apagar ligado a un script
+  local function toggleIcon(id, label, getConf)
+    local ok, w = pcall(function()
+      return addIcon(id, {text = label, switchable = true, movable = true}, function(widget, isOn)
+        local c = getConf()
+        if not c then return end
+        local apply = UIx.applyByConf[c]
+        if apply then apply(isOn) else c.enabled = isOn end
+      end)
+    end)
+    if ok and w then
+      pcall(function() w:setSize({width = ICON_SIZE, height = ICON_SIZE}) end)
+      table.insert(icons, {w = w, get = function() local c = getConf(); return c and c.enabled == true end})
+    end
+    return ok and w or nil
+  end
+  -- Icono de una sola accion (no queda encendido)
+  local function actionIcon(id, label, fn)
+    local ok, w = pcall(function()
+      return addIcon(id, {text = label, switchable = false, movable = true}, function() pcall(fn) end)
+    end)
+    if ok and w then pcall(function() w:setSize({width = ICON_SIZE, height = ICON_SIZE}) end) end
+    return ok and w or nil
+  end
+
+  local function byKey(k) return function() local t = storage[k]; return type(t) == "table" and t or nil end end
+  local function byTitle(t) return function() local r = UIx.byTitle[t]; return r and r.conf or nil end end
+
+  -- EQUIPO
+  toggleIcon("pzIcoEquip", "Equipo\nAuto", byKey("equipAutoV2"))
+  local modeIcon = actionIcon("pzIcoEquipMode", "Modo", function()
+    if UIx.equipToggleMode then UIx.equipToggleMode() end
+  end)
+  toggleIcon("pzIcoSet", "Set\nPazzur", byKey("pzSmartSetV1"))
+  toggleIcon("pzIcoPush", "Anti\nPush", byTitle("Safe Anti-Push"))
+
+  -- CAVE
+  local caveIcon
+  local okc, cw = pcall(function()
+    return addIcon("pzIcoCave", {text = "Cave\nBot", switchable = true, movable = true}, function(widget, isOn)
+      pcall(function() if isOn then CaveBot.setOn() else CaveBot.setOff() end end)
+    end)
+  end)
+  if okc and cw then
+    caveIcon = cw
+    pcall(function() cw:setSize({width = ICON_SIZE, height = ICON_SIZE}) end)
+    table.insert(icons, {w = cw, get = function()
+      local ok, v = pcall(function() return CaveBot.isOn() end)
+      return ok and v == true
+    end})
+  end
+  toggleIcon("pzIcoLure", "Lure", byTitle("Dynamic Lure"))
+
+  -- PVP
+  -- War Chase no se apaga: tiene 3 modos (NORMAL / PISOS / STOP).
+  -- El icono cambia de modo, igual que su boton en la pestana.
+  local chaseIcon = actionIcon("pzIcoChase", "Chase", function()
+    local p = UIx.panels["War Chase"]
+    if p and p.setupBtn and p.setupBtn.onClick then p.setupBtn.onClick() end
+  end)
+  actionIcon("pzIcoExiva", "Exiva", function()
+    local p = UIx.panels["Exiva en minimapa"]
+    if p and p.setupBtn and p.setupBtn.onClick then p.setupBtn.onClick() end
+  end)
+  toggleIcon("pzIcoHur", "Exani\nHur", byTitle("Exani Hur auto"))
+  toggleIcon("pzIcoParty", "Party\nSupport", byTitle("Party Support"))
+
+  -- Mantener los iconos iguales a las pestanas (y el texto del modo)
+  local lastMode, lastChase
+  macro(300, function()
+    for _, ic in ipairs(icons) do
+      local v = ic.get()
+      if v ~= ic.last then ic.last = v; setIconOn(ic.w, v) end
+    end
+    if chaseIcon then
+      local wm = type(storage.warChaseV3) == "table" and storage.warChaseV3.mode or 0
+      local txt = ({[1] = "NORMAL", [2] = "PISOS", [3] = "STOP"})[wm] or "?"
+      if txt ~= lastChase then lastChase = txt; setIconText(chaseIcon, "Chase\n" .. txt) end
+    end
+    if modeIcon then
+      local m = type(storage.equipAutoV2) == "table" and storage.equipAutoV2.mode or "?"
+      if m ~= lastMode then lastMode = m; setIconText(modeIcon, "Modo\n" .. tostring(m):upper()) end
+    end
+  end)
+end
 
 -- #####################################################################
 -- ORDEN DE PESTANAS: tus pestanas primero (Main, HP, Equipo, Cave, PvP)
