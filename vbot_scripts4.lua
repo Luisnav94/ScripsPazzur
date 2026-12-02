@@ -7,7 +7,7 @@
 --
 --  CAMBIOS v74
 --   - NUEVO: iconos en pantalla (Android y PC) para Equipo Auto, su
---     Modo, Set Pazzur y su Modo, Anti-Push, CaveBot, Dynamic Lure, War Chase,
+--     Modo, Set Pazzur y su Modo, War Chase ON/OFF y su Modo, Anti-Push, CaveBot, Dynamic Lure, War Chase,
 --     Exiva (abre su Config), Exani Hur y Party Support.
 --   - Anti-Push: SOLO tira monedas y comida apilable. La casilla de
 --     moneda solo acepta gold/platinum/crystal y nunca tira equipo
@@ -11931,39 +11931,45 @@ endSection(__sec)
 -- #####################################################################
 do
   -- Iconos de solo texto: caja chica para que queden juntos
-  local ICON_W, ICON_H = 44, 30
+  local ICON_W, ICON_H = 52, 30
   local icons = {}
 
   -- Orden inicial compacto en 2 columnas a la DERECHA del mapa (lejos
   -- de USE / ATTACK / FOLLOW / LOOK de la app). Se aplica UNA vez; despues
   -- puedes arrastrarlos y vBot guarda donde los dejes.
-  local LAYOUT = {
-    pzIcoEquip = {0.80, 0.16}, pzIcoEquipMode = {0.90, 0.16},
-    pzIcoSet   = {0.80, 0.23}, pzIcoSetMode   = {0.90, 0.23},
-    pzIcoPush  = {0.80, 0.30}, pzIcoCave      = {0.90, 0.30},
-    pzIcoLure  = {0.80, 0.37}, pzIcoChase     = {0.90, 0.37},
-    pzIcoExiva = {0.80, 0.44}, pzIcoHur       = {0.90, 0.44},
-    pzIcoParty = {0.80, 0.51},
+  local COL1, COL2, ROW0, STEP = 0.27, 0.37, 0.14, 0.085
+  local ORDER = {
+    {"pzIcoEquip", "pzIcoEquipMode"},
+    {"pzIcoSet",   "pzIcoSetMode"},
+    {"pzIcoPush",  "pzIcoCave"},
+    {"pzIcoLure",  "pzIcoHur"},
+    {"pzIcoChase", "pzIcoChaseMode"},
+    {"pzIcoExiva", "pzIcoParty"},
   }
   pcall(function()
-    if storage.pzIconsLayoutV2 then return end
+    if storage.pzIconsLayoutV3 then return end
     local cfg = storage._icons
-    -- solo si vBot guarda posiciones como fraccion (0..1) del mapa
     if type(cfg) == "table" then
+      -- solo si vBot guarda posiciones como fraccion (0..1) del mapa
       for _, v in pairs(cfg) do
         if type(v) == "table" and ((tonumber(v.x) or 0) > 1 or (tonumber(v.y) or 0) > 1) then return end
       end
-      for id, xy in pairs(LAYOUT) do
-        cfg[id] = type(cfg[id]) == "table" and cfg[id] or {}
-        cfg[id].x, cfg[id].y = xy[1], xy[2]
+      for r, pair in ipairs(ORDER) do
+        for c, id in ipairs(pair) do
+          cfg[id] = type(cfg[id]) == "table" and cfg[id] or {}
+          cfg[id].x = (c == 1) and COL1 or COL2
+          cfg[id].y = ROW0 + (r - 1) * STEP
+        end
       end
-      storage.pzIconsLayoutV2 = true
+      storage.pzIconsLayoutV3 = true
     end
   end)
   local function fit(w) pcall(function() w:setSize({width = ICON_W, height = ICON_H}) end) end
 
+  local ON_COLOR, OFF_COLOR = "#66ff66", "#d8d8d8"
   local function setIconOn(w, v)
     pcall(function() w.setOn(v) end)
+    pcall(function() w.text:setColor(v and ON_COLOR or OFF_COLOR) end)
   end
   local function setIconText(w, t)
     pcall(function() w.text:setText(t) end)
@@ -11998,11 +12004,11 @@ do
   local function byTitle(t) return function() local r = UIx.byTitle[t]; return r and r.conf or nil end end
 
   -- EQUIPO
-  toggleIcon("pzIcoEquip", "Equipo\nAuto", byKey("equipAutoV2"))
+  toggleIcon("pzIcoEquip", "Equipo", byKey("equipAutoV2"))
   local modeIcon = actionIcon("pzIcoEquipMode", "Modo", function()
     if UIx.equipToggleMode then UIx.equipToggleMode() end
   end)
-  toggleIcon("pzIcoSet", "Set\nPazzur", byKey("pzSmartSetV1"))
+  toggleIcon("pzIcoSet", "Set", byKey("pzSmartSetV1"))
   local setModeIcon = actionIcon("pzIcoSetMode", "Set\nModo", function()
     if UIx.setToggleMode then UIx.setToggleMode() end
   end)
@@ -12026,29 +12032,57 @@ do
   toggleIcon("pzIcoLure", "Lure", byTitle("Dynamic Lure"))
 
   -- PVP
-  -- War Chase no se apaga: tiene 3 modos (NORMAL / PISOS / STOP).
-  -- El icono cambia de modo, igual que su boton en la pestana.
-  local chaseIcon = actionIcon("pzIcoChase", "Chase", function()
+  -- War Chase: ON/OFF (apagado = modo STOP) y otro icono para el modo
+  local function chaseMode()
+    local t = storage.warChaseV3
+    return type(t) == "table" and t.mode or 1
+  end
+  local function chaseClickUntil(target)
     local p = UIx.panels["War Chase"]
-    if p and p.setupBtn and p.setupBtn.onClick then p.setupBtn.onClick() end
+    if not (p and p.setupBtn and p.setupBtn.onClick) then return end
+    for _ = 1, 3 do
+      if chaseMode() == target then return end
+      p.setupBtn.onClick()
+    end
+  end
+  local okw, chw = pcall(function()
+    return addIcon("pzIcoChase", {text = "Chase", switchable = true, movable = true}, function(widget, isOn)
+      local t = storage.warChaseV3
+      if type(t) ~= "table" then return end
+      if isOn then
+        chaseClickUntil((t.lastOnMode == 1 or t.lastOnMode == 2) and t.lastOnMode or 1)
+      else
+        if chaseMode() ~= 3 then t.lastOnMode = chaseMode() end
+        chaseClickUntil(3)
+      end
+    end)
+  end)
+  if okw and chw then
+    fit(chw)
+    table.insert(icons, {w = chw, get = function() return chaseMode() ~= 3 end})
+  end
+  local chaseIcon = actionIcon("pzIcoChaseMode", "Chase", function()
+    -- alterna NORMAL <-> PISOS (si esta apagado, lo enciende en NORMAL)
+    chaseClickUntil(chaseMode() == 1 and 2 or 1)
   end)
   actionIcon("pzIcoExiva", "Exiva", function()
     local p = UIx.panels["Exiva en minimapa"]
     if p and p.setupBtn and p.setupBtn.onClick then p.setupBtn.onClick() end
   end)
   toggleIcon("pzIcoHur", "Exani\nHur", byTitle("Exani Hur auto"))
-  toggleIcon("pzIcoParty", "Party\nSupport", byTitle("Party Support"))
+  toggleIcon("pzIcoParty", "Party", byTitle("Party Support"))
 
   -- Mantener los iconos iguales a las pestanas (y el texto del modo)
   local lastMode, lastChase, lastSetMode
   macro(300, function()
     for _, ic in ipairs(icons) do
       local v = ic.get()
-      if v ~= ic.last then ic.last = v; setIconOn(ic.w, v) end
+      if v ~= ic.last then ic.last = v; setIconOn(ic.w, v)
+      else pcall(function() ic.w.text:setColor(v and ON_COLOR or OFF_COLOR) end) end
     end
     if chaseIcon then
       local wm = type(storage.warChaseV3) == "table" and storage.warChaseV3.mode or 0
-      local txt = ({[1] = "NORM", [2] = "PISOS", [3] = "STOP"})[wm] or "?"
+      local txt = ({[1] = "NORM", [2] = "PISOS", [3] = "OFF"})[wm] or "?"
       if txt ~= lastChase then lastChase = txt; setIconText(chaseIcon, "Chase\n" .. txt) end
     end
     if setModeIcon then
