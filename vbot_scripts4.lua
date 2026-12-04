@@ -1,9 +1,16 @@
 -- =====================================================================
---  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 74)
+--  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 75)
 --  vBot 4.8 / OTCv8
 --
 --  - Cada seccion va en su propio bloque "do ... end".
 --  - Todos estos scripts se colocan AL PRINCIPIO de cada pestana.
+--
+--  CAMBIOS v75
+--   - Anti-Push mucho mas rapido: tira al instante al llegar a un sqm
+--     nuevo, moneda e item juntos (no espera a estar quieto). Solo tira
+--     la moneda y el item elegidos (normal 3725); pausa 150 ms.
+--   - NUEVO "MW Recordar" (pestana PvP + icono MW): recuerda donde
+--     tiras tus magic wall y las vuelve a tirar en esos sqm.
 --
 --  CAMBIOS v74
 --   - NUEVO: iconos en pantalla (Android y PC) para Equipo Auto, su
@@ -26,15 +33,6 @@
 --     (antes de las otras vocaciones), porque curaba mejor. Conserva lo
 --     ultimo que configuraste en el perfil Knight.
 --
---  CAMBIOS v71
---   - Quitado el "Auto Loot" (no funcionaba bien en este OT). Para
---     lootear usa el Looting del TargetBot de vBot.
---   - NUEVO "Recoger Todo" (pestana PvP): saca todo de los cuerpos que
---     ya esten abiertos y recoge items del piso. Con hotkey, boton o
---     automatico. Nunca toca locker/depot/cofres; funciona en PZ.
---     Respeta el exhaust de pociones y los cambios de set. Guarda solo
---     en la mochila elegida (o la principal) y nunca saca de tus mochilas.
---
 --  INDICE  (pestana - script)
 --   MAIN   - 0. Profesion | 1. Exercise Trainer | 2. Smart Imbue
 --            9. Pazzur: Auto Cast + Unban, Auto Bank, Auto Stamina
@@ -46,7 +44,7 @@
 --   CAVE   - 4. Buff de ataque, Autosell | 5. Dynamic Lure
 --            8. Attack Bot
 --   PVP    - 4. War Chase | 10. Alarma PK | 12. Exiva | 13. Exani Hur
---            14. Auto Follow MC | 15. Recoger Todo
+--            14. Auto Follow MC | 15. Recoger Todo | 16. MW Recordar
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -5812,7 +5810,7 @@ UIx.header("ANTI-PUSH")
 local APK = "safeAntiPushDragV1"
 
 local GOLD_ID     = 3031
-local FOOD_ID     = 3577
+local FOOD_ID     = 3725
 local PLATINUM_ID = 3035
 local CRYSTAL_ID  = 3043
 local COIN_OK = {[GOLD_ID] = true, [PLATINUM_ID] = true, [CRYSTAL_ID] = true}
@@ -5835,6 +5833,12 @@ if type(storage[APK]) ~= "table" then
 end
 local ap = storage[APK]
 if ap.onlyPlayers == nil then ap.onlyPlayers = false end
+-- v75: item normal = 3725 y pausa corta (mas rapido)
+if not ap.fastV75 then
+  if (ap.foodId or 0) == 3577 or (ap.foodId or 0) == 0 then ap.foodId = FOOD_ID end
+  if (ap.delay or 600) > 150 then ap.delay = 150 end
+  ap.fastV75 = true
+end
 
 g_ui.loadUIFromString([[
 SafeAntiPushDragWindow < MainWindow
@@ -6003,7 +6007,7 @@ SafeAntiPushDragWindow < MainWindow
     anchors.verticalCenter: lblDelay.verticalCenter
     anchors.left: lblDelay.right
     width: 55
-    minimum: 200
+    minimum: 50
     maximum: 2000
     step: 50
 
@@ -6093,7 +6097,7 @@ apWin.bankCommand:setText(ap.bankCommand or "")
 apWin.bankCommand.onTextChange = function(w, text) ap.bankCommand = text end
 apWin.minItems:setValue(ap.minItems or 2)
 apWin.minItems.onValueChange = function(w, v) ap.minItems = v end
-apWin.delay:setValue(ap.delay or 600)
+apWin.delay:setValue(ap.delay or 150)
 apWin.delay.onValueChange = function(w, v) ap.delay = v end
 apWin.onlyPlayers:setChecked(ap.onlyPlayers)
 apWin.onlyPlayers.onCheckChange = function(w, c) ap.onlyPlayers = c end
@@ -6106,7 +6110,7 @@ end)
 
 local lastDrop, lastCommand, lastChange, lastBank = 0, 0, 0, -1000000
 local lastPos, stillSince = nil, 0
-local STILL_MS, BANK_CD = 600, 60000
+local STILL_MS, BANK_CD = 0, 60000   -- 0 = tira apenas cambias de sqm
 
 local function samePos(a, b)
   return a and b and a.x == b.x and a.y == b.y and a.z == b.z
@@ -6125,11 +6129,11 @@ local function dropList()
   -- Seguridad: la casilla de moneda solo acepta gold/platinum/crystal
   if ap.useCoins and COIN_OK[ap.coinId or 0] then table.insert(list, ap.coinId) end
   if ap.useFood and (ap.foodId or 0) > 0 then table.insert(list, ap.foodId) end
-  if ap.useCoins and ap.coinId ~= PLATINUM_ID then table.insert(list, PLATINUM_ID) end
-  return list
+  return list   -- solo la moneda y el item elegidos
 end
 
-macro(100, function()
+local dropTile = nil   -- sqm donde se tiro por ultima vez
+macro(50, function()
   if not ap.enabled or not g_game.isOnline() then return end
 
   local p = pos()
@@ -6138,15 +6142,13 @@ macro(100, function()
     lastPos = {x = p.x, y = p.y, z = p.z}
     stillSince = now
   end
-  if player:isWalking() or now - stillSince < STILL_MS then
-    setApStatus("Esperando a estar quieto", "#aaaaaa")
-    return
-  end
+  if now - stillSince < STILL_MS then return end
   if ap.onlyPlayers and not otherPlayers() then
     setApStatus("Activo - sin jugadores cerca", "#66ff66")
     return
   end
-  if now - lastDrop < (ap.delay or 600) then return end
+  -- En un sqm nuevo tira al instante; en el mismo, espera la pausa
+  if samePos(p, dropTile) and now - lastDrop < (ap.delay or 150) then return end
 
   local myTile = g_map.getTile(p)
   if not myTile then return end
@@ -6171,7 +6173,8 @@ macro(100, function()
     return
   end
 
-  -- 1) Tirar 1 unidad de un tipo que aun no este en el piso
+  -- 1) Tirar 1 unidad de CADA tipo que falte, todo en el mismo instante
+  local thrown = 0
   for _, id in ipairs(list) do
     if not onTile[id] then
       local item = findItem(id)
@@ -6184,11 +6187,14 @@ macro(100, function()
       end
       if item then
         g_game.move(item, p, 1)
-        lastDrop = now
-        setApStatus("Tirando item " .. id, "#88ff88")
-        return
+        thrown = thrown + 1
       end
     end
+  end
+  if thrown > 0 then
+    lastDrop, dropTile = now, {x = p.x, y = p.y, z = p.z}
+    setApStatus("Tirando (" .. thrown .. ")", "#88ff88")
+    return
   end
 
   -- 2) Sin gold: cambiar platinum (y si no, crystal).
@@ -11927,6 +11933,235 @@ end
 endSection(__sec)
 
 -- #####################################################################
+-- 16. PVP - MW RECORDAR (Magic Wall en los mismos sqm)
+--  - Encendido: cada MW que TU tires queda recordada (hasta N sqm).
+--    Cuando esa MW desaparece, la vuelve a tirar en el mismo sqm.
+--  - Apagado: deja de tirar y olvida los sqm.
+--  - No tira si hay alguien parado en el sqm, si estas en otro piso o
+--    lejos (mas de 7 sqm), ni si tu vida esta bajo el minimo (cura primero).
+--  - Pide al healer que aguante la pocion un instante para que la runa
+--    entre (solo con vida sobre el minimo).
+-- #####################################################################
+__sec = startSection("PvP")
+UIx.header("MW RECORDAR")
+do
+  local MK = "mwRememberV1"
+  local DEF = {enabled = false, runeId = 3180, maxSpots = 6, minHp = 50}
+  if type(storage[MK]) ~= "table" then storage[MK] = {} end
+  local mc = storage[MK]
+  for k, v in pairs(DEF) do if mc[k] == nil then mc[k] = v end end
+  -- Campos de magic wall / wild growth (para saber si sigue puesta)
+  local FIELDS = {[2128] = true, [2129] = true, [2130] = true, [10181] = true, [10182] = true}
+
+  g_ui.loadUIFromString([[
+MwRememberWindow < MainWindow
+  !text: tr('MW Recordar')
+  size: 360 300
+  @onEscape: self:hide()
+
+  Label
+    id: lRune
+    anchors.top: parent.top
+    anchors.left: parent.left
+    margin-top: 10
+    width: 120
+    text: Runa (MW):
+
+  BotItem
+    id: rune
+    anchors.verticalCenter: lRune.verticalCenter
+    anchors.left: lRune.right
+
+  Label
+    id: lMax
+    anchors.top: lRune.bottom
+    anchors.left: parent.left
+    margin-top: 24
+    width: 220
+    text: Maximo de sqm a recordar
+
+  SpinBox
+    id: maxSpots
+    anchors.verticalCenter: lMax.verticalCenter
+    anchors.left: lMax.right
+    width: 50
+    minimum: 1
+    maximum: 12
+
+  Label
+    id: lHp
+    anchors.top: lMax.bottom
+    anchors.left: parent.left
+    margin-top: 14
+    width: 220
+    text: No tirar si mi vida baja de %
+
+  SpinBox
+    id: minHp
+    anchors.verticalCenter: lHp.verticalCenter
+    anchors.left: lHp.right
+    width: 50
+    minimum: 0
+    maximum: 100
+
+  Button
+    id: clearBtn
+    anchors.top: lHp.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 14
+    height: 22
+    text: Olvidar los sqm guardados
+
+  VbHint
+    id: hint
+    anchors.top: clearBtn.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 8
+    text: Encendelo y tira tus MW a mano: cada sqm queda guardado y se vuelve a tirar cuando la MW se acaba.
+
+  VbStatus
+    id: status
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.bottom: enableBtn.top
+    margin-bottom: 6
+    text: Inactivo
+
+  Button
+    id: enableBtn
+    anchors.bottom: parent.bottom
+    anchors.left: parent.left
+    width: 90
+    text: Activar
+
+  Button
+    id: closeBtn
+    anchors.bottom: parent.bottom
+    anchors.right: parent.right
+    width: 70
+    text: Cerrar
+]])
+
+  local mUI = UIx.scriptPanel("MW Recordar")
+  local mWin = UI.createWindow('MwRememberWindow', rootWidget)
+  mWin:hide()
+  local lastSt = ""
+  local function setSt(t, c)
+    if t == lastSt then return end
+    lastSt = t
+    UIx.setLabel(mUI.status, t, c)
+    UIx.setLabel(mWin.status, t, c)
+  end
+
+  local spots = {}          -- {pos, nextTry}
+  local myThrowAt = -1000000
+  local mwUsedAt = -1000000 -- tiraste una MW (mensaje / uso)
+
+  mWin.rune:setItemId(mc.runeId or 3180)
+  mWin.rune.onItemChange = function(w) mc.runeId = w:getItemId() end
+  mWin.maxSpots:setValue(mc.maxSpots or 6)
+  mWin.maxSpots.onValueChange = function(w, v) mc.maxSpots = v end
+  mWin.minHp:setValue(mc.minHp or 50)
+  mWin.minHp.onValueChange = function(w, v) mc.minHp = v end
+  mWin.clearBtn.onClick = function() spots = {} end
+  mWin.closeBtn.onClick = function() mWin:hide() end
+  mUI.setupBtn.onClick = function() UIx.toggleWindow(mWin) end
+  UIx.bindSwitch(mc, mUI.switch, mWin.enableBtn, function(v)
+    if not v then spots = {} end
+    setSt(v and "Activo: tira tus MW" or "Inactivo", v and "#66ff66" or "#888888")
+  end)
+
+  local function same(a, b) return a and b and a.x == b.x and a.y == b.y and a.z == b.z end
+  local function dist(a, b)
+    if not a or not b or a.z ~= b.z then return 99 end
+    return math.max(math.abs(a.x - b.x), math.abs(a.y - b.y))
+  end
+
+  local function remember(p)
+    if not mc.enabled or not p or p.x == 65535 then return end
+    for _, s in ipairs(spots) do if same(s.pos, p) then return end end
+    table.insert(spots, {pos = {x = p.x, y = p.y, z = p.z}, nextTry = now + 1500})
+    while #spots > (mc.maxSpots or 6) do table.remove(spots, 1) end
+  end
+
+  -- Tu tiro de MW: por uso directo...
+  pcall(function()
+    onUseWith(function(p, itemId, target, subType)
+      if itemId ~= (mc.runeId or 3180) or now - myThrowAt < 300 then return end
+      mwUsedAt = now
+      local ok, tp = pcall(function() return target:getPosition() end)
+      if ok and tp then remember(tp) end
+    end)
+  end)
+  -- ...o por hotkey / barra (mensaje "Using one of ... magic wall")
+  Shared.onText(function(mode, text)
+    local t = (text or ""):lower()
+    if (t:find("magic wall") or t:find("wild growth")) and now - myThrowAt > 300 then
+      mwUsedAt = now
+    end
+  end)
+  -- La MW que aparece justo despues de tu tiro se guarda
+  pcall(function()
+    onAddThing(function(tile, thing)
+      if not mc.enabled or now - mwUsedAt > 2000 or now - myThrowAt < 1500 then return end
+      local ok, id = pcall(function() return thing:getId() end)
+      if not (ok and FIELDS[id]) then return end
+      local p = tile:getPosition()
+      if dist(player:getPosition(), p) <= 8 then remember(p) end
+    end)
+  end)
+
+  local function mwPresent(tile)
+    for _, it in ipairs(tile:getItems() or {}) do
+      if FIELDS[it:getId()] then return true end
+    end
+    return false
+  end
+  local function hasCreature(tile)
+    local ok, c = pcall(function() return tile:getCreatures() end)
+    return ok and type(c) == "table" and #c > 0
+  end
+
+  macro(100, function()
+    if not mc.enabled or not g_game.isOnline() then return end
+    local me = player:getPosition()
+    local hp = hppercent() or 100
+    local up, waiting = 0, 0
+    local target
+    for _, s in ipairs(spots) do
+      local tile = g_map.getTile(s.pos)
+      if tile and mwPresent(tile) then
+        up = up + 1
+      elseif tile and dist(me, s.pos) <= 7 and not hasCreature(tile) then
+        waiting = waiting + 1
+        if not target and now >= s.nextTry then target = s end
+      end
+    end
+    if #spots == 0 then setSt("Activo: tira tus MW", "#66ff66"); return end
+    setSt("MW " .. up .. "/" .. #spots .. " puestas", up == #spots and "#66ff66" or "#ffcc66")
+    if not target then return end
+    if hp < (mc.minHp or 50) then setSt("Vida baja: curando primero", "#ffaa44"); return end
+    if not findItem(mc.runeId or 3180) then setSt("No tengo runas MW", "#ff6666"); return end
+    -- turno de runa: el healer aguanta la pocion un instante
+    if now - (Shared.lastSelfPotion or -1000000) < 1000 then
+      Shared.moveWantAt = now
+      return
+    end
+    if now - myThrowAt < 1000 then return end
+    local tile = g_map.getTile(target.pos)
+    local thing = tile and (tile:getTopUseThing() or tile:getTopThing())
+    if not thing then return end
+    myThrowAt = now
+    target.nextTry = now + 1200
+    pcall(function() useWith(mc.runeId or 3180, thing) end)
+    Shared.lastUseId, Shared.lastUseAt = mc.runeId or 3180, now
+  end)
+end
+endSection(__sec)
+
+-- #####################################################################
 -- ICONOS EN PANTALLA (para Android y PC)
 --  Botones sobre el juego para encender/apagar sin abrir el bot. Se
 --  pueden arrastrar a donde quieras (vBot guarda su posicion).
@@ -11952,6 +12187,7 @@ do
     {"pzIcoChase", "pzIcoChaseMode"},
     {"pzIcoExiva", "pzIcoParty"},
     {"pzIcoAlarm", "pzIcoPick"},
+    {"pzIcoMW"},
   }
   -- Se aplica si nunca se acomodaron en este personaje, o si a alguno
   -- de estos iconos le falta posicion. (vBot guarda la posicion como
@@ -12096,6 +12332,8 @@ do
     -- alterna NORMAL <-> PISOS (si esta apagado, lo enciende en NORMAL)
     chaseClickUntil(chaseMode() == 1 and 2 or 1)
   end)
+
+  toggleIcon("pzIcoMW", "MW", byTitle("MW Recordar"))
 
   -- Alarma PK (Telegram) y Recoger Todo
   toggleIcon("pzIcoAlarm", "Alarma\nPK", byTitle("Alarma PK"))
