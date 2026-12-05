@@ -1,10 +1,17 @@
 -- =====================================================================
---  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 75)
+--  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 76)
 --  vBot 4.8 / OTCv8
 --
 --  - Cada seccion va en su propio bloque "do ... end".
 --  - Todos estos scripts se colocan AL PRINCIPIO de cada pestana.
 --
+--  CAMBIOS v76
+--   - NUEVO "Parcel Escudo" (pestana PvP + icono Parcel): tira el item
+--     que arrastres a su casilla (parcel) en los 3 sqm de enfrente
+--     (izquierda, centro y derecha) para que no te empujen. Boton
+--     "Tirar ahora" o encendido automatico. Solo tira ese item, de tus
+--     BP abiertas.
+
 --  CAMBIOS v75
 --   - Anti-Push mucho mas rapido: tira al instante al llegar a un sqm
 --     nuevo, moneda e item juntos (no espera a estar quieto). Solo tira
@@ -44,7 +51,7 @@
 --   CAVE   - 4. Buff de ataque, Autosell | 5. Dynamic Lure
 --            8. Attack Bot
 --   PVP    - 4. War Chase | 10. Alarma PK | 12. Exiva | 13. Exani Hur
---            14. Auto Follow MC | 15. Recoger Todo | 16. MW Recordar
+--            14. Auto Follow MC | 15. Recoger Todo | 16. MW Recordar | 17. Parcel Escudo
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -12162,6 +12169,251 @@ end
 endSection(__sec)
 
 -- #####################################################################
+-- 17. PVP - PARCEL ESCUDO (tira un item en los 3 sqm de enfrente)
+--  - Arrastras el item (parcel) a la casilla de su Config.
+--  - Encendido: tira ese item en los 3 sqm de enfrente (izquierda,
+--    centro y derecha) que no lo tengan. "Tirar ahora" = una vez.
+--  - SOLO tira el item de la casilla, sacado de tus BP abiertas. Guarda
+--    los parcels en una BP aparte y no puede tirar nada mas.
+-- #####################################################################
+__sec = startSection("PvP")
+UIx.header("PARCEL ESCUDO")
+do
+  local PK = "parcelShieldV1"
+  local DEF = {enabled = false, itemId = 3503, delay = 300, onlyPlayers = false, sides = true}
+  if type(storage[PK]) ~= "table" then storage[PK] = {} end
+  local pc = storage[PK]
+  for k, v in pairs(DEF) do if pc[k] == nil then pc[k] = v end end
+
+  g_ui.loadUIFromString([[
+ParcelShieldWindow < MainWindow
+  !text: tr('Parcel Escudo')
+  size: 360 310
+  @onEscape: self:hide()
+
+  Label
+    id: lItem
+    anchors.top: parent.top
+    anchors.left: parent.left
+    margin-top: 10
+    width: 150
+    text: Item a tirar (parcel):
+
+  BotItem
+    id: item
+    anchors.verticalCenter: lItem.verticalCenter
+    anchors.left: lItem.right
+
+  Label
+    id: lDelay
+    anchors.top: lItem.bottom
+    anchors.left: parent.left
+    margin-top: 24
+    width: 220
+    text: Pausa entre tiros (ms)
+
+  SpinBox
+    id: delay
+    anchors.verticalCenter: lDelay.verticalCenter
+    anchors.left: lDelay.right
+    width: 60
+    minimum: 100
+    maximum: 3000
+
+  CheckBox
+    id: onlyPlayers
+    anchors.top: lDelay.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 12
+    text: Solo si hay otros jugadores cerca
+
+  CheckBox
+    id: sides
+    anchors.top: onlyPlayers.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 6
+    text: Tambien izquierda y derecha (3 sqm)
+
+  Button
+    id: nowBtn
+    anchors.top: sides.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 12
+    height: 22
+    text: Tirar ahora (uno enfrente)
+
+  VbHint
+    id: hint
+    anchors.top: nowBtn.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 8
+    text: Guarda los parcels en una BP aparte. Encendido: tira el item en los sqm de enfrente (izq, centro, der) que no lo tengan.
+
+  VbStatus
+    id: status
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.bottom: enableBtn.top
+    margin-bottom: 6
+    text: Inactivo
+
+  Button
+    id: enableBtn
+    anchors.bottom: parent.bottom
+    anchors.left: parent.left
+    width: 90
+    text: Activar
+
+  Button
+    id: closeBtn
+    anchors.bottom: parent.bottom
+    anchors.right: parent.right
+    width: 70
+    text: Cerrar
+]])
+
+  local pUI = UIx.scriptPanel("Parcel Escudo")
+  local pWin = UI.createWindow('ParcelShieldWindow', rootWidget)
+  pWin:hide()
+  local lastSt = ""
+  local function setSt(t, c)
+    if t == lastSt then return end
+    lastSt = t
+    UIx.setLabel(pUI.status, t, c)
+    UIx.setLabel(pWin.status, t, c)
+  end
+
+  pWin.item:setItemId(pc.itemId or 3503)
+  pWin.item.onItemChange = function(w) pc.itemId = w:getItemId() end
+  pWin.delay:setValue(pc.delay or 300)
+  pWin.delay.onValueChange = function(w, v) pc.delay = v end
+  pWin.onlyPlayers:setChecked(pc.onlyPlayers == true)
+  pWin.onlyPlayers.onCheckChange = function(w, v) pc.onlyPlayers = v end
+  pWin.sides:setChecked(pc.sides ~= false)
+  pWin.sides.onCheckChange = function(w, v) pc.sides = v end
+  pWin.closeBtn.onClick = function() pWin:hide() end
+  pUI.setupBtn.onClick = function() UIx.toggleWindow(pWin) end
+
+  -- Direccion -> sqm de enfrente (0 N, 1 E, 2 S, 3 O, 4 NE, 5 SE, 6 SO, 7 NO)
+  local DIRS = {[0] = {0, -1}, [1] = {1, 0}, [2] = {0, 1}, [3] = {-1, 0},
+                [4] = {1, -1}, [5] = {1, 1}, [6] = {-1, 1}, [7] = {-1, -1}}
+  -- Los sqm de enfrente: centro, y (si esta activo) izquierda y derecha
+  local function frontPositions()
+    local p = player:getPosition()
+    local d = DIRS[player:getDirection() or 2]
+    if not p or not d then return {} end
+    local dx, dy = d[1], d[2]
+    local offs = {{dx, dy}}
+    if pc.sides ~= false then
+      if dx == 0 or dy == 0 then
+        local px, py = math.abs(dy), math.abs(dx)
+        table.insert(offs, {dx + px, dy + py})
+        table.insert(offs, {dx - px, dy - py})
+      else
+        table.insert(offs, {dx, 0})
+        table.insert(offs, {0, dy})
+      end
+    end
+    local list = {}
+    for _, o in ipairs(offs) do
+      table.insert(list, {x = p.x + o[1], y = p.y + o[2], z = p.z})
+    end
+    return list
+  end
+
+  -- Busca el item SOLO en contenedores abiertos (nunca en el equipo)
+  local function findInBags(id)
+    for _, c in pairs(g_game.getContainers()) do
+      for _, it in ipairs(c:getItems() or {}) do
+        if it:getId() == id then return it end
+      end
+    end
+    return nil
+  end
+
+  local lastThrow = -1000000
+  -- Tira el item en cada sqm de enfrente que no lo tenga.
+  -- Devuelve: cuantos tiro, cuantos ya estaban, y un motivo si no pudo
+  local function throwFront()
+    local id = pc.itemId or 3503
+    if id == 0 then return 0, 0, "Falta el item (Config)" end
+    local thrown, had, why = 0, 0, nil
+    for _, fp in ipairs(frontPositions()) do
+      local tile = g_map.getTile(fp)
+      if tile then
+        local has = false
+        for _, it in ipairs(tile:getItems() or {}) do
+          if it:getId() == id then has = true break end
+        end
+        if has then
+          had = had + 1
+        else
+          local okc, cr = pcall(function() return tile:getCreatures() end)
+          local okw, walk = pcall(function() return tile:isWalkable() end)
+          if okc and type(cr) == "table" and #cr > 0 then
+            why = "Hay alguien enfrente"
+          elseif okw and walk == false then
+            why = "Sqm bloqueado"
+          else
+            local item = findInBags(id)
+            if not item then
+              why = "No tengo el item en las BP abiertas"
+              break
+            end
+            g_game.move(item, fp, 1)
+            thrown = thrown + 1
+          end
+        end
+      end
+    end
+    if thrown > 0 then lastThrow = now end
+    return thrown, had, why
+  end
+
+  pWin.nowBtn.onClick = function()
+    local t, h, why = throwFront()
+    if t > 0 then setSt("Tire " .. t .. " enfrente", "#88ff88")
+    elseif why then setSt(why, "#ff6666")
+    else setSt("Ya estan puestos", "#66ff66") end
+  end
+
+  local function otherPlayers()
+    for _, spec in ipairs(getSpectators()) do
+      if spec:isPlayer() and not spec:isLocalPlayer() then return true end
+    end
+    return false
+  end
+
+  UIx.bindSwitch(pc, pUI.switch, pWin.enableBtn, function(v)
+    setSt(v and "Activo: protege el sqm de enfrente" or "Inactivo", v and "#66ff66" or "#888888")
+  end)
+
+  macro(100, function()
+    if not pc.enabled or not g_game.isOnline() then return end
+    if now - lastThrow < (pc.delay or 300) then return end
+    if pc.onlyPlayers and not otherPlayers() then
+      setSt("Activo - sin jugadores cerca", "#66ff66")
+      return
+    end
+    -- si acabas de tomar pocion, deja que la pocion salga primero
+    if now - (Shared.lastSelfPotion or -1000000) < 700 then
+      Shared.moveWantAt = now
+      return
+    end
+    local t, h, why = throwFront()
+    if t > 0 then setSt("Tirando parcel (" .. t .. ")", "#88ff88")
+    elseif why then setSt(why, "#ffaa44")
+    else setSt("Protegido: " .. h .. " sqm con parcel", "#66ff66") end
+  end)
+end
+endSection(__sec)
+
+
+-- #####################################################################
 -- ICONOS EN PANTALLA (para Android y PC)
 --  Botones sobre el juego para encender/apagar sin abrir el bot. Se
 --  pueden arrastrar a donde quieras (vBot guarda su posicion).
@@ -12187,7 +12439,7 @@ do
     {"pzIcoChase", "pzIcoChaseMode"},
     {"pzIcoExiva", "pzIcoParty"},
     {"pzIcoAlarm", "pzIcoPick"},
-    {"pzIcoMW"},
+    {"pzIcoMW", "pzIcoParcel"},
   }
   -- Se aplica si nunca se acomodaron en este personaje, o si a alguno
   -- de estos iconos le falta posicion. (vBot guarda la posicion como
@@ -12203,11 +12455,15 @@ do
       end
     end
     if storage.pzIconsLayoutV6 and not missing then return end
+    local onlyNew = storage.pzIconsLayoutV6 == true   -- ya acomodados: no mover los que tienes
     for r, pair in ipairs(ORDER) do
       for c, id in ipairs(pair) do
-        cfg[id] = type(cfg[id]) == "table" and cfg[id] or {}
-        cfg[id].x = (c == 1) and COL1 or COL2
-        cfg[id].y = ROW0 + (r - 1) * STEP
+        local cur = cfg[id]
+        if not (onlyNew and type(cur) == "table" and type(cur.x) == "number" and type(cur.y) == "number") then
+          cfg[id] = type(cur) == "table" and cur or {}
+          cfg[id].x = (c == 1) and COL1 or COL2
+          cfg[id].y = ROW0 + (r - 1) * STEP
+        end
       end
     end
     storage.pzIconsLayoutV6 = true
@@ -12334,6 +12590,7 @@ do
   end)
 
   toggleIcon("pzIcoMW", "MW", byTitle("MW Recordar"))
+  toggleIcon("pzIcoParcel", "Parcel", byTitle("Parcel Escudo"))
 
   -- Alarma PK (Telegram) y Recoger Todo
   toggleIcon("pzIcoAlarm", "Alarma\nPK", byTitle("Alarma PK"))
