@@ -1,10 +1,15 @@
 -- =====================================================================
---  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 76)
+--  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 77)
 --  vBot 4.8 / OTCv8
 --
 --  - Cada seccion va en su propio bloque "do ... end".
 --  - Todos estos scripts se colocan AL PRINCIPIO de cada pestana.
 --
+--  CAMBIOS v77
+--   - NUEVO "Auto Caza" (pestana Cave + icono Caza): camina solo por la
+--     zona (radio configurable) sin waypoints; pelea el Dynamic Lure. Se
+--     pausa con jugadores, vida baja o cambio de piso. Apaga el CaveBot.
+
 --  CAMBIOS v76
 --   - NUEVO "Parcel Escudo" (pestana PvP + icono Parcel): tira el item
 --     que arrastres a su casilla (parcel) en los 3 sqm de enfrente
@@ -52,6 +57,7 @@
 --            8. Attack Bot
 --   PVP    - 4. War Chase | 10. Alarma PK | 12. Exiva | 13. Exani Hur
 --            14. Auto Follow MC | 15. Recoger Todo | 16. MW Recordar | 17. Parcel Escudo
+--   CAVE   - 18. Auto Caza (ademas de Dynamic Lure y demas)
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -4988,6 +4994,9 @@ DynamicLureAdvWindow < MainWindow
     else
       blockedSince = 0
     end
+
+    -- Estado compartido (lo lee Auto Caza para no caminar mientras peleas)
+    Shared.lureFighting, Shared.lureMobs, Shared.lureAt = fightingGroup, visibleCount, now
 
     -- No cambiar por poco: si el objetivo actual esta pegado y la
     -- diferencia es menor a 10% de vida, se queda con el (evita saltar
@@ -12414,6 +12423,336 @@ endSection(__sec)
 
 
 -- #####################################################################
+-- 18. CAVE - AUTO CAZA (camina solo por la zona y deja atacar al TargetBot)
+--  - Al encender, el sqm donde estas es el centro y el piso queda fijo.
+--  - Camina al sqm cercano que no ha pisado (dentro del radio) y los va
+--    recordando; cuando ya paso por todos, vuelve a recorrerlos.
+--  - Pelea el DYNAMIC LURE (no usa TargetBot): camina explorando y junta
+--    mobs; cuando el Lure pelea (o estas atacando) se queda quieto.
+--    Se pausa con jugadores, con vida baja o si cambias de piso.
+--  - No usa el CaveBot: apagalo mientras este encendido.
+-- #####################################################################
+__sec = startSection("Cave")
+UIx.header("AUTO CAZA")
+do
+  local HK = "autoHuntV1"
+  local DEF = {enabled = false, radius = 10, minHp = 40, pausePlayers = true,
+               afterKill = 1000, revisit = 90}
+  if type(storage[HK]) ~= "table" then storage[HK] = {} end
+  local hc = storage[HK]
+  for k, v in pairs(DEF) do if hc[k] == nil then hc[k] = v end end
+
+  g_ui.loadUIFromString([[
+AutoHuntWindow < MainWindow
+  !text: tr('Auto Caza')
+  size: 360 340
+  @onEscape: self:hide()
+
+  Label
+    id: lRad
+    anchors.top: parent.top
+    anchors.left: parent.left
+    margin-top: 10
+    width: 230
+    text: Radio desde el centro (sqm)
+
+  SpinBox
+    id: radius
+    anchors.verticalCenter: lRad.verticalCenter
+    anchors.left: lRad.right
+    width: 50
+    minimum: 3
+    maximum: 30
+
+  Label
+    id: lHp
+    anchors.top: lRad.bottom
+    anchors.left: parent.left
+    margin-top: 16
+    width: 230
+    text: Pausar si mi vida baja de %
+
+  SpinBox
+    id: minHp
+    anchors.verticalCenter: lHp.verticalCenter
+    anchors.left: lHp.right
+    width: 50
+    minimum: 0
+    maximum: 100
+
+  Label
+    id: lKill
+    anchors.top: lHp.bottom
+    anchors.left: parent.left
+    margin-top: 16
+    width: 230
+    text: Esperar tras matar (ms)
+
+  SpinBox
+    id: afterKill
+    anchors.verticalCenter: lKill.verticalCenter
+    anchors.left: lKill.right
+    width: 60
+    minimum: 0
+    maximum: 5000
+
+  Label
+    id: lRev
+    anchors.top: lKill.bottom
+    anchors.left: parent.left
+    margin-top: 16
+    width: 230
+    text: Volver a pasar por un sqm tras (seg)
+
+  SpinBox
+    id: revisit
+    anchors.verticalCenter: lRev.verticalCenter
+    anchors.left: lRev.right
+    width: 50
+    minimum: 10
+    maximum: 600
+
+  CheckBox
+    id: pausePlayers
+    anchors.top: lRev.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 12
+    text: Pausar si hay otros jugadores
+
+  Button
+    id: centerBtn
+    anchors.top: pausePlayers.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 10
+    height: 22
+    text: Poner el centro aqui
+
+  VbHint
+    id: hint
+    anchors.top: centerBtn.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 8
+    text: Apaga el CaveBot y enciende el Dynamic Lure (el Lure ataca). Enciendelo donde quieres cazar.
+
+  VbStatus
+    id: status
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.bottom: enableBtn.top
+    margin-bottom: 6
+    text: Inactivo
+
+  Button
+    id: enableBtn
+    anchors.bottom: parent.bottom
+    anchors.left: parent.left
+    width: 90
+    text: Activar
+
+  Button
+    id: closeBtn
+    anchors.bottom: parent.bottom
+    anchors.right: parent.right
+    width: 70
+    text: Cerrar
+]])
+
+  local hUI = UIx.scriptPanel("Auto Caza")
+  local hWin = UI.createWindow('AutoHuntWindow', rootWidget)
+  hWin:hide()
+  local lastSt = ""
+  local function setSt(t, c)
+    if t == lastSt then return end
+    lastSt = t
+    UIx.setLabel(hUI.status, t, c)
+    UIx.setLabel(hWin.status, t, c)
+  end
+
+  hWin.radius:setValue(hc.radius or 10)
+  hWin.radius.onValueChange = function(w, v) hc.radius = v end
+  hWin.minHp:setValue(hc.minHp or 40)
+  hWin.minHp.onValueChange = function(w, v) hc.minHp = v end
+  hWin.afterKill:setValue(hc.afterKill or 1000)
+  hWin.afterKill.onValueChange = function(w, v) hc.afterKill = v end
+  hWin.revisit:setValue(hc.revisit or 90)
+  hWin.revisit.onValueChange = function(w, v) hc.revisit = v end
+  hWin.pausePlayers:setChecked(hc.pausePlayers ~= false)
+  hWin.pausePlayers.onCheckChange = function(w, v) hc.pausePlayers = v end
+  hWin.closeBtn.onClick = function() hWin:hide() end
+  hUI.setupBtn.onClick = function() UIx.toggleWindow(hWin) end
+
+  local center = nil          -- {x,y,z}
+  local visited = {}          -- "x,y" -> instante en que se paso
+  local bad = {}              -- "x,y" -> hasta cuando no se intenta
+  local lastFight = -1000000
+  local stuckSince, stuckPos, stuckCount = 0, nil, 0
+  local goingCenter = false
+
+  local function key(x, y) return x .. "," .. y end
+  local function cheb(a, b) return math.max(math.abs(a.x - b.x), math.abs(a.y - b.y)) end
+
+  hWin.centerBtn.onClick = function()
+    local p = player:getPosition()
+    if p then center = {x = p.x, y = p.y, z = p.z}; visited = {}; bad = {} end
+  end
+
+  UIx.bindSwitch(hc, hUI.switch, hWin.enableBtn, function(v)
+    visited, bad, stuckCount, goingCenter = {}, {}, 0, false
+    if v then
+      -- el Lure es quien ataca: debe poder atacar sin CaveBot
+      local lcf = storage.dynamicLureV9
+      if type(lcf) == "table" then lcf.attackWithoutCaveBot = true end
+      local p = player:getPosition()
+      center = p and {x = p.x, y = p.y, z = p.z} or nil
+      setSt("Activo: centro puesto", "#66ff66")
+    else
+      center = nil
+      setSt("Inactivo", "#888888")
+    end
+  end)
+
+  local function attacking()
+    local a = false
+    pcall(function() a = g_game.isAttacking() and true or false end)
+    if not a and TargetBot and TargetBot.isActive then
+      pcall(function() a = TargetBot.isActive() and true or false end)
+    end
+    return a
+  end
+
+  local function otherPlayers()
+    for _, spec in ipairs(getSpectators()) do
+      if spec:isPlayer() and not spec:isLocalPlayer() and not Shared.isFriendly(spec) then
+        return true
+      end
+    end
+    return false
+  end
+
+  -- sqm que se puede pisar sin cambiar de piso ni trampas conocidas
+  local function goodTile(t)
+    if not t then return false end
+    local ok, walk = pcall(function() return t:isWalkable() end)
+    if not ok or not walk then return false end
+    local okc, cr = pcall(function() return t:getCreatures() end)
+    if okc and type(cr) == "table" and #cr > 0 then return false end
+    local okf, fc = pcall(function() return t.hasFloorChange and t:hasFloorChange() end)
+    if okf and fc then return false end
+    return true
+  end
+
+  local function walkTo(dest)
+    local ok, r = pcall(function()
+      return autoWalk(dest, 40, {ignoreNonPathable = false, ignoreStairs = true, precision = 0})
+    end)
+    return ok and r
+  end
+
+  macro(250, function()
+    if not hc.enabled or not g_game.isOnline() then return end
+    if CaveBot and CaveBot.isOn and CaveBot.isOn() then
+      setSt("Apaga el CaveBot", "#ff6666"); return
+    end
+    local me = player:getPosition()
+    if not me then return end
+    if not center then center = {x = me.x, y = me.y, z = me.z} end
+    if me.z ~= center.z then
+      hc.enabled = false
+      pcall(function() if UIx.applyByConf and UIx.applyByConf[hc] then UIx.applyByConf[hc](false) end end)
+      setSt("Cambio de piso: apagado", "#ff6666")
+      return
+    end
+
+    local t = now
+    -- sin Lure nadie ataca: no camina a ciegas
+    local lcf = storage.dynamicLureV9
+    if type(lcf) ~= "table" or not lcf.enabled then
+      setSt("Enciende el Dynamic Lure", "#ff6666"); return
+    end
+    -- pelea: el Lure esta peleando un grupo, o tienes un objetivo
+    if (Shared.lureFighting and t - (Shared.lureAt or -1000000) < 1500) or attacking() then
+      lastFight = t; setSt("Peleando", "#ffcc66"); return
+    end
+    if t - lastFight < (hc.afterKill or 1000) then setSt("Esperando loot", "#ffcc66"); return end
+    if (hppercent() or 100) < (hc.minHp or 40) then setSt("Vida baja: pausa", "#ffaa44"); return end
+    if hc.pausePlayers ~= false and otherPlayers() then setSt("Jugador cerca: pausa", "#ffaa44"); return end
+    if player:isWalking() then return end
+
+    -- marcar lo que ya vi (3 sqm alrededor)
+    for dx = -2, 2 do for dy = -2, 2 do
+      visited[key(me.x + dx, me.y + dy)] = t
+    end end
+
+    -- trabado: misma posicion caminando varios ciclos
+    if stuckPos and stuckPos.x == me.x and stuckPos.y == me.y then
+      if t - stuckSince > 3000 then
+        stuckCount = stuckCount + 1
+        stuckSince = t
+        goingCenter = stuckCount >= 3
+        if stuckCount >= 6 then
+          setSt("Trabado: revisa la zona", "#ff6666")
+        end
+      end
+    else
+      stuckPos = {x = me.x, y = me.y}
+      stuckSince = t
+      stuckCount = 0
+    end
+
+    local R = hc.radius or 10
+    local revisitMs = (hc.revisit or 90) * 1000
+    if goingCenter then
+      if cheb(me, center) <= 1 then goingCenter = false
+      else
+        setSt("Volviendo al centro", "#88ccff")
+        walkTo({x = center.x, y = center.y, z = center.z})
+        return
+      end
+    end
+
+    -- el sqm no pisado mas cercano dentro del radio
+    local best, bestD
+    for dx = -7, 7 do for dy = -5, 5 do
+      local p = {x = me.x + dx, y = me.y + dy, z = me.z}
+      if cheb(p, center) <= R then
+        local k = key(p.x, p.y)
+        local seen = visited[k]
+        if (not seen or t - seen > revisitMs) and not (bad[k] and bad[k] > t) then
+          local d = math.max(math.abs(dx), math.abs(dy))
+          if d >= 2 and (not bestD or d < bestD) then
+            local tile = g_map.getTile(p)
+            if goodTile(tile) then best, bestD = p, d end
+          end
+        end
+      end
+    end end
+
+    if not best then
+      if cheb(me, center) > 2 then
+        setSt("Zona recorrida: al centro", "#88ccff")
+        walkTo({x = center.x, y = center.y, z = center.z})
+      else
+        setSt("Zona recorrida: esperando", "#66ff66")
+        -- reiniciar el recorrido
+        visited = {}
+      end
+      return
+    end
+
+    setSt("Explorando (" .. best.x .. "," .. best.y .. ")", "#66ff66")
+    if not walkTo(best) then
+      bad[key(best.x, best.y)] = t + 30000
+      visited[key(best.x, best.y)] = t
+    end
+  end)
+end
+endSection(__sec)
+
+
+-- #####################################################################
 -- ICONOS EN PANTALLA (para Android y PC)
 --  Botones sobre el juego para encender/apagar sin abrir el bot. Se
 --  pueden arrastrar a donde quieras (vBot guarda su posicion).
@@ -12440,6 +12779,7 @@ do
     {"pzIcoExiva", "pzIcoParty"},
     {"pzIcoAlarm", "pzIcoPick"},
     {"pzIcoMW", "pzIcoParcel"},
+    {"pzIcoHunt"},
   }
   -- Se aplica si nunca se acomodaron en este personaje, o si a alguno
   -- de estos iconos le falta posicion. (vBot guarda la posicion como
@@ -12591,6 +12931,7 @@ do
 
   toggleIcon("pzIcoMW", "MW", byTitle("MW Recordar"))
   toggleIcon("pzIcoParcel", "Parcel", byTitle("Parcel Escudo"))
+  toggleIcon("pzIcoHunt", "Caza", byTitle("Auto Caza"))
 
   -- Alarma PK (Telegram) y Recoger Todo
   toggleIcon("pzIcoAlarm", "Alarma\nPK", byTitle("Alarma PK"))
