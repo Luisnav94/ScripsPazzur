@@ -12426,7 +12426,8 @@ endSection(__sec)
 -- #####################################################################
 -- 18. EQUIPO - TIRAR ITEMS (los items de las cajas, al sqm que elijas)
 --  - Arrastras a las cajas los items que quieres tirar (ej. al minar).
---  - Destino: a tus pies / enfrente / un sqm guardado (a 7 sqm o menos).
+--  - Destino: a tus pies / enfrente / un sqm guardado (a 7 sqm o menos;
+--    se guarda mirando al sqm, asi sirve para lava o agua).
 --  - Automatico mientras esta encendido, o el boton "Tirar ahora".
 --  - SOLO tira los items de las cajas, sacados de tus BP abiertas.
 --    Nunca toca tu equipo ni otros items.
@@ -12539,11 +12540,20 @@ DropItemsWindow < MainWindow
     anchors.right: parent.right
     margin-top: 4
     height: 22
-    text: Guardar este sqm
+    text: Guardar el sqm de ENFRENTE (lava, agua...)
+
+  Button
+    id: saveHereBtn
+    anchors.top: saveBtn.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 4
+    height: 22
+    text: Guardar donde estoy parado
 
   Label
     id: lDelay
-    anchors.top: saveBtn.bottom
+    anchors.top: saveHereBtn.bottom
     anchors.left: parent.left
     margin-top: 12
     width: 230
@@ -12620,6 +12630,8 @@ DropItemsWindow < MainWindow
   dWin.closeBtn.onClick = function() dWin:hide() end
   dUI.setupBtn.onClick = function() UIx.toggleWindow(dWin) end
 
+  local DIRS = {[0] = {0, -1}, [1] = {1, 0}, [2] = {0, 1}, [3] = {-1, 0},
+                [4] = {1, -1}, [5] = {1, 1}, [6] = {-1, 1}, [7] = {-1, -1}}
   local function showMode()
     local t = "Destino: " .. (MODES[dc.mode or 1] or MODES[1])
     if dc.mode == 3 then t = t .. (dc.saved and " (guardado)" or " (falta guardar)") end
@@ -12630,13 +12642,27 @@ DropItemsWindow < MainWindow
     dc.mode = ((dc.mode or 1) % 3) + 1
     showMode()
   end
+  -- Guarda el sqm hacia donde miras (sirve para lava, agua, huecos)
   dWin.saveBtn.onClick = function()
     local p = player:getPosition()
-    if p then dc.saved = {x = p.x, y = p.y, z = p.z}; showMode() end
+    local d = DIRS[player:getDirection() or 2]
+    if p and d then
+      dc.saved = {x = p.x + d[1], y = p.y + d[2], z = p.z}
+      dc.mode = 3
+      showMode()
+      setSt("Guardado el sqm de enfrente", "#88ff88")
+    end
+  end
+  dWin.saveHereBtn.onClick = function()
+    local p = player:getPosition()
+    if p then
+      dc.saved = {x = p.x, y = p.y, z = p.z}
+      dc.mode = 3
+      showMode()
+      setSt("Guardado donde estas", "#88ff88")
+    end
   end
 
-  local DIRS = {[0] = {0, -1}, [1] = {1, 0}, [2] = {0, 1}, [3] = {-1, 0},
-                [4] = {1, -1}, [5] = {1, 1}, [6] = {-1, 1}, [7] = {-1, -1}}
   -- Devuelve el sqm de destino, o nil y el motivo
   local function destPos()
     local me = player:getPosition()
@@ -12682,8 +12708,6 @@ DropItemsWindow < MainWindow
     if not dest then return false, why end
     local tile = g_map.getTile(dest)
     if not tile then return false, "Sqm no visible" end
-    local okw, walk = pcall(function() return tile:isWalkable() end)
-    if (dc.mode or 1) ~= 1 and okw and walk == false then return false, "Sqm bloqueado" end
     local item, why2 = nextItem()
     if not item then return false, why2 end
     local cnt = 1
