@@ -1,10 +1,16 @@
 -- =====================================================================
---  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 77)
+--  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 78)
 --  vBot 4.8 / OTCv8
 --
 --  - Cada seccion va en su propio bloque "do ... end".
 --  - Todos estos scripts se colocan AL PRINCIPIO de cada pestana.
 --
+--  CAMBIOS v78
+--   - NUEVO "Tirar Items" (pestana Equipo + icono Tirar): arrastras a
+--     10 cajas los items que quieres tirar (ej. al minar) y los tira al
+--     sqm que elijas (a tus pies, enfrente o uno guardado). Automatico o
+--     con "Tirar ahora". Solo tira los items de las cajas.
+
 --  CAMBIOS v77
 --   - Auto Caza quitado (no se movia). Dynamic Lure y demas igual que antes.
 
@@ -55,6 +61,7 @@
 --            8. Attack Bot
 --   PVP    - 4. War Chase | 10. Alarma PK | 12. Exiva | 13. Exani Hur
 --            14. Auto Follow MC | 15. Recoger Todo | 16. MW Recordar | 17. Parcel Escudo
+--   EQUIPO - 18. Tirar Items (ademas de Anti-Push y demas)
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -12417,6 +12424,305 @@ endSection(__sec)
 
 
 -- #####################################################################
+-- 18. EQUIPO - TIRAR ITEMS (los items de las cajas, al sqm que elijas)
+--  - Arrastras a las cajas los items que quieres tirar (ej. al minar).
+--  - Destino: a tus pies / enfrente / un sqm guardado (a 7 sqm o menos).
+--  - Automatico mientras esta encendido, o el boton "Tirar ahora".
+--  - SOLO tira los items de las cajas, sacados de tus BP abiertas.
+--    Nunca toca tu equipo ni otros items.
+-- #####################################################################
+__sec = startSection("Equipo")
+UIx.header("TIRAR ITEMS")
+do
+  local DK = "dropItemsV1"
+  local DEF = {enabled = false, mode = 1, delay = 300, auto = true}
+  if type(storage[DK]) ~= "table" then storage[DK] = {} end
+  local dc = storage[DK]
+  for k, v in pairs(DEF) do if dc[k] == nil then dc[k] = v end end
+  if type(dc.items) ~= "table" then dc.items = {} end
+  local NSLOT = 10
+  local MODES = {"A mis pies", "Enfrente", "Sqm guardado"}
+
+  g_ui.loadUIFromString([[
+DropItemsWindow < MainWindow
+  !text: tr('Tirar Items')
+  size: 380 360
+  @onEscape: self:hide()
+
+  VbTitle
+    id: tItems
+    anchors.top: parent.top
+    anchors.left: parent.left
+    text: Items a tirar (arrastra aqui)
+
+  BotItem
+    id: i1
+    anchors.top: parent.top
+    margin-top: 34
+    anchors.left: parent.left
+
+  BotItem
+    id: i2
+    anchors.top: parent.top
+    margin-top: 34
+    anchors.left: i1.right
+    margin-left: 4
+
+  BotItem
+    id: i3
+    anchors.top: parent.top
+    margin-top: 34
+    anchors.left: i2.right
+    margin-left: 4
+
+  BotItem
+    id: i4
+    anchors.top: parent.top
+    margin-top: 34
+    anchors.left: i3.right
+    margin-left: 4
+
+  BotItem
+    id: i5
+    anchors.top: parent.top
+    margin-top: 34
+    anchors.left: i4.right
+    margin-left: 4
+
+  BotItem
+    id: i6
+    anchors.top: i1.bottom
+    margin-top: 4
+    anchors.left: parent.left
+
+  BotItem
+    id: i7
+    anchors.top: i2.bottom
+    margin-top: 4
+    anchors.left: i6.right
+    margin-left: 4
+
+  BotItem
+    id: i8
+    anchors.top: i3.bottom
+    margin-top: 4
+    anchors.left: i7.right
+    margin-left: 4
+
+  BotItem
+    id: i9
+    anchors.top: i4.bottom
+    margin-top: 4
+    anchors.left: i8.right
+    margin-left: 4
+
+  BotItem
+    id: i10
+    anchors.top: i5.bottom
+    margin-top: 4
+    anchors.left: i9.right
+    margin-left: 4
+
+  Button
+    id: modeBtn
+    anchors.top: i6.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 10
+    height: 22
+    text: Destino
+
+  Button
+    id: saveBtn
+    anchors.top: modeBtn.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 4
+    height: 22
+    text: Guardar este sqm
+
+  Label
+    id: lDelay
+    anchors.top: saveBtn.bottom
+    anchors.left: parent.left
+    margin-top: 12
+    width: 230
+    text: Pausa entre items (ms)
+
+  SpinBox
+    id: delay
+    anchors.verticalCenter: lDelay.verticalCenter
+    anchors.left: lDelay.right
+    width: 60
+    minimum: 100
+    maximum: 3000
+
+  CheckBox
+    id: auto
+    anchors.top: lDelay.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 8
+    text: Automatico mientras este encendido
+
+  Button
+    id: nowBtn
+    anchors.top: auto.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 8
+    height: 22
+    text: Tirar ahora (todo lo de las cajas)
+
+  VbStatus
+    id: status
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.bottom: enableBtn.top
+    margin-bottom: 6
+    text: Inactivo
+
+  Button
+    id: enableBtn
+    anchors.bottom: parent.bottom
+    anchors.left: parent.left
+    width: 90
+    text: Activar
+
+  Button
+    id: closeBtn
+    anchors.bottom: parent.bottom
+    anchors.right: parent.right
+    width: 70
+    text: Cerrar
+]])
+
+  local dUI = UIx.scriptPanel("Tirar Items")
+  local dWin = UI.createWindow('DropItemsWindow', rootWidget)
+  dWin:hide()
+  local lastSt = ""
+  local function setSt(t, c)
+    if t == lastSt then return end
+    lastSt = t
+    UIx.setLabel(dUI.status, t, c)
+    UIx.setLabel(dWin.status, t, c)
+  end
+
+  for i = 1, NSLOT do
+    local w = dWin["i" .. i]
+    w:setItemId(dc.items[i] or 0)
+    w.onItemChange = function(x) dc.items[i] = x:getItemId() end
+  end
+  dWin.delay:setValue(dc.delay or 300)
+  dWin.delay.onValueChange = function(w, v) dc.delay = v end
+  dWin.auto:setChecked(dc.auto ~= false)
+  dWin.auto.onCheckChange = function(w, v) dc.auto = v end
+  dWin.closeBtn.onClick = function() dWin:hide() end
+  dUI.setupBtn.onClick = function() UIx.toggleWindow(dWin) end
+
+  local function showMode()
+    local t = "Destino: " .. (MODES[dc.mode or 1] or MODES[1])
+    if dc.mode == 3 then t = t .. (dc.saved and " (guardado)" or " (falta guardar)") end
+    dWin.modeBtn:setText(t)
+  end
+  showMode()
+  dWin.modeBtn.onClick = function()
+    dc.mode = ((dc.mode or 1) % 3) + 1
+    showMode()
+  end
+  dWin.saveBtn.onClick = function()
+    local p = player:getPosition()
+    if p then dc.saved = {x = p.x, y = p.y, z = p.z}; showMode() end
+  end
+
+  local DIRS = {[0] = {0, -1}, [1] = {1, 0}, [2] = {0, 1}, [3] = {-1, 0},
+                [4] = {1, -1}, [5] = {1, 1}, [6] = {-1, 1}, [7] = {-1, -1}}
+  -- Devuelve el sqm de destino, o nil y el motivo
+  local function destPos()
+    local me = player:getPosition()
+    if not me then return nil, "Sin posicion" end
+    local m = dc.mode or 1
+    if m == 1 then return {x = me.x, y = me.y, z = me.z} end
+    if m == 2 then
+      local d = DIRS[player:getDirection() or 2]
+      if not d then return nil, "Sin direccion" end
+      return {x = me.x + d[1], y = me.y + d[2], z = me.z}
+    end
+    local s = dc.saved
+    if not s then return nil, "Guarda el sqm (Config)" end
+    if s.z ~= me.z or math.max(math.abs(s.x - me.x), math.abs(s.y - me.y)) > 7 then
+      return nil, "Sqm guardado lejos (max 7)"
+    end
+    return {x = s.x, y = s.y, z = s.z}
+  end
+
+  -- Primer item de las cajas que tengas en tus BP abiertas
+  local function nextItem()
+    local want = {}
+    for i = 1, NSLOT do
+      local id = dc.items[i]
+      if id and id > 0 then want[id] = true end
+    end
+    local any = false
+    for _ in pairs(want) do any = true break end
+    if not any then return nil, "Arrastra items a las cajas" end
+    for _, c in pairs(g_game.getContainers()) do
+      for _, it in ipairs(c:getItems() or {}) do
+        if want[it:getId()] then return it end
+      end
+    end
+    return nil, nil
+  end
+
+  local lastDrop = -1000000
+  local burst = false
+  -- true si tiro algo; false + motivo si no
+  local function dropOne()
+    local dest, why = destPos()
+    if not dest then return false, why end
+    local tile = g_map.getTile(dest)
+    if not tile then return false, "Sqm no visible" end
+    local okw, walk = pcall(function() return tile:isWalkable() end)
+    if (dc.mode or 1) ~= 1 and okw and walk == false then return false, "Sqm bloqueado" end
+    local item, why2 = nextItem()
+    if not item then return false, why2 end
+    local cnt = 1
+    local oks, st = pcall(function() return item:isStackable() end)
+    if oks and st then cnt = item:getCount() end
+    lastDrop = now
+    g_game.move(item, dest, cnt)
+    return true
+  end
+
+  dWin.nowBtn.onClick = function() burst = true end
+
+  UIx.bindSwitch(dc, dUI.switch, dWin.enableBtn, function(v)
+    setSt(v and "Activo" or "Inactivo", v and "#66ff66" or "#888888")
+  end)
+
+  macro(100, function()
+    if not g_game.isOnline() then return end
+    local run = (dc.enabled and dc.auto ~= false) or burst
+    if not run then return end
+    if now - lastDrop < (dc.delay or 300) then return end
+    if now - (Shared.lastSelfPotion or -1000000) < 700 then
+      Shared.moveWantAt = now
+      return
+    end
+    local ok, why = dropOne()
+    if ok then
+      setSt("Tirando items", "#88ff88")
+    else
+      if burst then burst = false end
+      if why then setSt(why, "#ffaa44")
+      else setSt(dc.enabled and "Activo: nada que tirar" or "Listo", "#66ff66") end
+    end
+  end)
+end
+endSection(__sec)
+
+
+-- #####################################################################
 -- ICONOS EN PANTALLA (para Android y PC)
 --  Botones sobre el juego para encender/apagar sin abrir el bot. Se
 --  pueden arrastrar a donde quieras (vBot guarda su posicion).
@@ -12443,6 +12749,7 @@ do
     {"pzIcoExiva", "pzIcoParty"},
     {"pzIcoAlarm", "pzIcoPick"},
     {"pzIcoMW", "pzIcoParcel"},
+    {"pzIcoDrop"},
   }
   -- Se aplica si nunca se acomodaron en este personaje, o si a alguno
   -- de estos iconos le falta posicion. (vBot guarda la posicion como
@@ -12594,6 +12901,7 @@ do
 
   toggleIcon("pzIcoMW", "MW", byTitle("MW Recordar"))
   toggleIcon("pzIcoParcel", "Parcel", byTitle("Parcel Escudo"))
+  toggleIcon("pzIcoDrop", "Tirar", byTitle("Tirar Items"))
 
   -- Alarma PK (Telegram) y Recoger Todo
   toggleIcon("pzIcoAlarm", "Alarma\nPK", byTitle("Alarma PK"))
