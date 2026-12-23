@@ -1,10 +1,17 @@
 -- =====================================================================
---  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 82)
+--  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 83)
 --  vBot 4.8 / OTCv8
 --
 --  - Cada seccion va en su propio bloque "do ... end".
 --  - Todos estos scripts se colocan AL PRINCIPIO de cada pestana.
 --
+--  CAMBIOS v83
+--   - Anillo y Amuleto: ademas del "equipar por id" prueba "usar por id"
+--     (igual que las pociones, el servidor busca la pieza en mochilas
+--     cerradas) y PRECARGA: con vida normal busca tus piezas y deja
+--     abiertas las mochilas donde estan, para que en guerra el cambio sea
+--     instantaneo sin abrir nada.
+
 --  CAMBIOS v82
 --   - Anillo y Amuleto: el buscador de mochilas arranca solo (1 s sin la
 --     pieza), ya no depende de que el hotkey del servidor funcione. Si el
@@ -766,7 +773,32 @@ do
     crawl.mine, crawl.tried = {}, {}
   end
   -- Llamar cuando la pieza ya quedo puesta
+  EquipCore.wantIds = {}           -- ids de las piezas que se quieren tener a mano
+  -- modo precarga: cierra las mochilas que abri y NO tienen ninguna pieza
+  function EquipCore.closeUseless()
+    if crawl.id == 0 then return end
+    for cid in pairs(g_game.getContainers()) do
+      if not crawl.orig[cid] and not crawl.mine[cid] then crawl.mine[cid] = now end
+    end
+    for mc, t in pairs(crawl.mine) do
+      local mcont = g_game.getContainer(mc)
+      if not mcont then
+        crawl.mine[mc], crawl.tried[mc] = nil, nil
+      elseif now - t > 1500 then
+        local useful = false
+        for _, it in ipairs(mcont:getItems()) do
+          if EquipCore.wantIds[it:getId()] then useful = true break end
+        end
+        if not useful then
+          pcall(function() g_game.close(mcont) end)
+          crawl.mine[mc], crawl.tried[mc] = nil, nil
+        end
+      end
+    end
+  end
+  EquipCore.keepSearched = false   -- true: no cerrar las mochilas que abrio
   function EquipCore.searchDone()
+    if EquipCore.keepSearched then EquipCore.closeUseless(); return end
     if giveBackPending() then return end
     local any = false
     for _ in pairs(crawl.mine) do any = true break end
@@ -776,7 +808,7 @@ do
   function EquipCore.searchBags(id)
     if not id or id <= 0 then return "none" end
     if crawl.id ~= id or now - crawl.touched > 6000 then
-      EquipCore.closeSearched()
+      if not EquipCore.keepSearched then EquipCore.closeSearched() end
       crawl = {id = id, tried = {}, mine = {}, touched = now, lastOpen = -1000000,
                orig = openCids(), noneAt = nil}
     end
@@ -787,7 +819,11 @@ do
       count = count + 1
       if not crawl.orig[cid] and not crawl.mine[cid] then crawl.mine[cid] = now end
     end
-    if findItem(id) then crawl.noneAt = nil; return "found" end
+    if findItem(id) then
+      crawl.noneAt = nil
+      if EquipCore.keepSearched then EquipCore.closeUseless() end
+      return "found"
+    end
     if count == 0 then
       local bp = getInventoryItem(SlotBack)
       if bp and now - crawl.lastOpen >= OPEN_DELAY then
@@ -831,7 +867,7 @@ do
     -- ya abri todas las mochilas y no esta: volver a intentar mas tarde
     crawl.noneAt = crawl.noneAt or now
     if now - crawl.noneAt > 15000 then
-      EquipCore.closeSearched()
+      if not EquipCore.keepSearched then EquipCore.closeSearched() end
       crawl = {id = id, tried = {}, mine = {}, touched = now, lastOpen = -1000000,
                orig = openCids(), noneAt = nil}
     end
@@ -840,14 +876,24 @@ do
 
   -- Equipar por hotkey del servidor SIN limite de intentos (mochilas
   -- cerradas). Devuelve true si mando el hotkey. 'gap' = pausa minima (ms).
+  local variant = {}
   function EquipCore.hotkeyForce(slot, id, gap)
-    if not id or id <= 0 or not g_game.equipItemId then return false end
+    if not id or id <= 0 then return false end
+    if not g_game.equipItemId and not g_game.useInventoryItem then return false end
     local cur = getInventoryItem(slot)
     if isEquipped(cur, id) then return false end
     if now - (ownMove[slot] or -1000000) < (gap or 900) then return false end
     if potBusy() then waitingAt = now; return false end
     local prevId = cur and cur:getId() or 0
-    local ok = pcall(function() g_game.equipItemId(id, 0) end)
+    -- Intentos alternados: "equipar por id" y "usar por id" (igual que las
+    -- pociones: el servidor busca la pieza en tus mochilas, abiertas o no)
+    variant[slot] = (variant[slot] or 0) + 1
+    local ok
+    if g_game.equipItemId and (variant[slot] % 2 == 1 or not g_game.useInventoryItem) then
+      ok = pcall(function() g_game.equipItemId(id, 0) end)
+    else
+      ok = pcall(function() g_game.useInventoryItem(id) end)
+    end
     if not ok then return false end
     queueMainGiveBack(slot, prevId, cur)
     lastAction = now
@@ -12525,7 +12571,7 @@ do
   g_ui.loadUIFromString([[
 RingAmuletV3Window < MainWindow
   !text: tr('Anillo y Amuleto')
-  size: 420 560
+  size: 420 590
   @onEscape: self:hide()
 
   CheckBox
@@ -12730,12 +12776,20 @@ RingAmuletV3Window < MainWindow
     text: Si no entra, abrir mochilas para buscar el item
 
   CheckBox
-    id: keepBag
+    id: keepOpen
     anchors.top: openBags.bottom
     anchors.left: parent.left
     anchors.right: parent.right
     margin-top: 6
-    text: Devolver la pieza quitada a la mochila del reemplazo
+    text: Precargar: dejar abiertas las mochilas con mis piezas
+
+  CheckBox
+    id: keepBag
+    anchors.top: keepOpen.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 6
+    text: Devolver la pieza quitada a la mochila principal
 
   VbStatus
     id: status
@@ -12790,6 +12844,7 @@ RingAmuletV3Window < MainWindow
   local c = storage[RK]
   c.r, c.a = c.r or {}, c.a or {}
   if c.closedBags == nil then c.closedBags = true end
+  if c.keepOpen == nil then c.keepOpen = true end
   if c.searchV81 == nil then c.searchV81 = true; c.openBags = true end
   if c.openBags == nil then c.openBags = true end
   c.manualSec, c.hotkey, c.hotkeySec = c.manualSec or 15, c.hotkey or "", c.hotkeySec or 10
@@ -12836,6 +12891,7 @@ RingAmuletV3Window < MainWindow
   win.hotkeySec:setValue(c.hotkeySec); win.hotkeySec.onValueChange = function(w, v) c.hotkeySec = v end
   win.closedBags:setChecked(c.closedBags); win.closedBags.onCheckChange = function(w, v) c.closedBags = v end
   win.openBags:setChecked(c.openBags);     win.openBags.onCheckChange = function(w, v) c.openBags = v end
+  win.keepOpen:setChecked(c.keepOpen);     win.keepOpen.onCheckChange = function(w, v) c.keepOpen = v end
   EquipCore.bindKeepBag(win.keepBag)
   win.closeBtn.onClick = function() win:hide() end
   ui.setupBtn.onClick = function() UIx.toggleWindow(win) end
@@ -12942,7 +12998,34 @@ RingAmuletV3Window < MainWindow
     setSt(table.concat(txts, " | "), color)
 
     -- todo puesto: cerrar las mochilas que abrio el buscador
+    EquipCore.keepSearched = c.keepOpen ~= false
+    EquipCore.wantIds = {}
+    for _, pt in ipairs(parts) do
+      if pt.cfg.use then
+        EquipCore.wantIds[pt.cfg.normal or 0] = true
+        EquipCore.wantIds[pt.cfg.def or 0] = true
+      end
+    end
     if not anyMiss then EquipCore.searchDone() end
+
+    -- PRECARGA: con calma (vida normal) busca las piezas que NO estan en
+    -- una mochila abierta y deja esas mochilas abiertas, asi en guerra
+    -- el cambio es instantaneo (sin abrir nada)
+    if not anyMiss and c.keepOpen ~= false and c.openBags and not forced then
+      for _, pt in ipairs(parts) do
+        if pt.cfg.use and not pt.mode and hp >= pt.cfg.normalHp then
+          local cur = getInventoryItem(pt.slot)
+          local curId = cur and cur:getId() or 0
+          for _, want in ipairs({pt.cfg.def or 0, pt.cfg.normal or 0}) do
+            if want > 0 and not EquipCore.isEquipped(cur, want) and not findItem(want) then
+              pt.pre = EquipCore.searchBags(want)
+              if pt.pre ~= "found" then return end
+            end
+          end
+          pt.pre = nil
+        end
+      end
+    end
   end)
 end
 endSection(__sec)
