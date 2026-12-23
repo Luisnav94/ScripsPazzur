@@ -1,10 +1,15 @@
 -- =====================================================================
---  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 80)
+--  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 81)
 --  vBot 4.8 / OTCv8
 --
 --  - Cada seccion va en su propio bloque "do ... end".
 --  - Todos estos scripts se colocan AL PRINCIPIO de cada pestana.
 --
+--  CAMBIOS v81
+--   - Anillo y Amuleto: si el hotkey del servidor no trae la pieza (ej.
+--     la de defensa), el script ABRE las mochilas cerradas de a una (aunque
+--     sean todas iguales), equipa y cierra solo las que abrio.
+
 --  CAMBIOS v80
 --   - "Anillo y Amuleto" vuelve a ser UN script (pestana Tools), con HP
 --     propio para cada pieza y casillas para usar solo una de las dos.
@@ -539,6 +544,8 @@ do
     return nil
   end
 
+  EquipCore.toMain = {}   -- slot -> true: devolver siempre a la mochila principal
+
   -- Mochila PRINCIPAL abierta (la que llevas puesta en la espalda)
   local function mainBagCid()
     local backId
@@ -679,6 +686,8 @@ do
       Shared.lastEquipMove = now
 
       local srcCid = containerOf(item)
+      -- slots marcados: la pieza quitada va a la mochila PRINCIPAL
+      if EquipCore.toMain[slot] then srcCid = mainBagCid() or srcCid end
       if EquipCore.keepBag() and srcCid and cur and prevId > 0
          and not (cur.isStackable and cur:isStackable()) then
         giveBack[slot] = {cid = srcCid, oldId = prevId, t = now,
@@ -717,6 +726,111 @@ do
     -- 3) Hay que abrir mochilas
     EquipCore.reason[slot] = "no esta en mochilas: " .. id
     return true
+  end
+
+
+  -- -------------------------------------------------------------------
+  -- BUSCADOR DE MOCHILAS (para piezas que estan en mochilas CERRADAS)
+  --  Abre, de a una, las mochilas que hay dentro de las que ya tienes
+  --  abiertas (aunque sean todas del mismo tipo) hasta que aparece el
+  --  item; el movimiento normal lo equipa. Al terminar cierra SOLO las
+  --  que abrio el. Devuelve: "found", "opening" o "none".
+  -- -------------------------------------------------------------------
+  local crawl = {id = 0, tried = {}, mine = {}, touched = -1000000,
+                 lastOpen = -1000000, orig = {}, noneAt = nil}
+  local function openCids()
+    local t = {}
+    for cid in pairs(g_game.getContainers()) do t[cid] = true end
+    return t
+  end
+  local function giveBackPending()
+    for _ in pairs(giveBack) do return true end
+    return false
+  end
+  function EquipCore.closeSearched()
+    -- la ultima mochila abierta puede no haberse anotado todavia
+    if crawl.id ~= 0 then
+      for cid in pairs(g_game.getContainers()) do
+        if not crawl.orig[cid] and not crawl.mine[cid] then crawl.mine[cid] = now end
+      end
+    end
+    for cid in pairs(crawl.mine) do
+      local c = g_game.getContainer(cid)
+      if c then pcall(function() g_game.close(c) end) end
+    end
+    crawl.mine, crawl.tried = {}, {}
+  end
+  -- Llamar cuando la pieza ya quedo puesta
+  function EquipCore.searchDone()
+    if giveBackPending() then return end
+    local any = false
+    for _ in pairs(crawl.mine) do any = true break end
+    if any then EquipCore.closeSearched() end
+    crawl.id, crawl.noneAt = 0, nil
+  end
+  function EquipCore.searchBags(id)
+    if not id or id <= 0 then return "none" end
+    if crawl.id ~= id or now - crawl.touched > 6000 then
+      EquipCore.closeSearched()
+      crawl = {id = id, tried = {}, mine = {}, touched = now, lastOpen = -1000000,
+               orig = openCids(), noneAt = nil}
+    end
+    crawl.touched = now
+    local containers = g_game.getContainers()
+    local count = 0
+    for cid in pairs(containers) do
+      count = count + 1
+      if not crawl.orig[cid] and not crawl.mine[cid] then crawl.mine[cid] = now end
+    end
+    if findItem(id) then crawl.noneAt = nil; return "found" end
+    if count == 0 then
+      local bp = getInventoryItem(SlotBack)
+      if bp and now - crawl.lastOpen >= OPEN_DELAY then
+        g_game.open(bp, nil); crawl.lastOpen = now
+      end
+      return "opening"
+    end
+    if now - crawl.lastOpen < OPEN_DELAY then return "opening" end
+    -- mochilas ordenadas para abrir siempre en el mismo orden
+    local cids = {}
+    for cid in pairs(containers) do table.insert(cids, cid) end
+    table.sort(cids)
+    for _, cid in ipairs(cids) do
+      local c = containers[cid]
+      crawl.tried[cid] = crawl.tried[cid] or {}
+      for idx, item in ipairs(c:getItems()) do
+        if item.isContainer and item:isContainer() and not crawl.tried[cid][idx] then
+          -- hay lugar? si no, cerrar la mas vieja que abri yo
+          if count >= MAX_OPEN then
+            local oldest, ot
+            for mc, t in pairs(crawl.mine) do
+              if not ot or t < ot then oldest, ot = mc, t end
+            end
+            if oldest then
+              local oc = g_game.getContainer(oldest)
+              if oc then pcall(function() g_game.close(oc) end) end
+              crawl.mine[oldest], crawl.tried[oldest] = nil, nil
+              crawl.lastOpen = now
+              return "opening"
+            end
+            return "none"
+          end
+          crawl.tried[cid][idx] = true
+          g_game.open(item, nil)
+          crawl.lastOpen = now
+          crawl.noneAt = nil
+          return "opening"
+        end
+      end
+    end
+    -- ya abri todas las mochilas y no esta: volver a intentar mas tarde
+    crawl.noneAt = crawl.noneAt or now
+    if now - crawl.noneAt > 15000 then
+      EquipCore.closeSearched()
+      crawl = {id = id, tried = {}, mine = {}, touched = now, lastOpen = -1000000,
+               orig = openCids(), noneAt = nil}
+    end
+    return "none"
   end
 
   -- Equipar por hotkey del servidor SIN limite de intentos (mochilas
@@ -12671,6 +12785,7 @@ RingAmuletV3Window < MainWindow
   local c = storage[RK]
   c.r, c.a = c.r or {}, c.a or {}
   if c.closedBags == nil then c.closedBags = true end
+  if c.searchV81 == nil then c.searchV81 = true; c.openBags = true end
   if c.openBags == nil then c.openBags = true end
   c.manualSec, c.hotkey, c.hotkeySec = c.manualSec or 15, c.hotkey or "", c.hotkeySec or 10
   -- los dos scripts separados quedan apagados: este los reemplaza
@@ -12688,6 +12803,8 @@ RingAmuletV3Window < MainWindow
     UIx.setLabel(win.status, t, col)
   end
 
+  EquipCore.toMain[SlotFinger] = true
+  EquipCore.toMain[SlotNeck] = true
   local parts = {
     {p = "r", cfg = c.r, slot = SlotFinger, name = "Anillo",  mode = false, forced = 0, samples = {}, n = 0, lastId = 0},
     {p = "a", cfg = c.a, slot = SlotNeck,   name = "Amuleto", mode = false, forced = 0, samples = {}, n = 0, lastId = 0},
@@ -12775,21 +12892,28 @@ RingAmuletV3Window < MainWindow
         if EquipCore.reason[pt.slot] == "OK" then pt.n = 0 end
         if miss then
           anyMiss = true
-          -- mochilas cerradas: hotkey del servidor sin limite de intentos
-          -- (tras 5 intentos sin exito espera 5 s entre cada uno)
+          -- 1) hotkey del servidor (3 intentos, luego uno cada 6 s)
           if c.closedBags ~= false then
-            if EquipCore.hotkeyForce(pt.slot, id, pt.n >= 5 and 5000 or 900) then
+            if EquipCore.hotkeyForce(pt.slot, id, pt.n >= 3 and 6000 or 900) then
               pt.n = pt.n + 1
             end
           end
+          -- 2) buscador de mochilas: abre las cerradas hasta encontrarlo
+          pt.search = nil
+          if c.openBags and (pt.n >= 1 or c.closedBags == false) then
+            pt.search = EquipCore.searchBags(id)
+          end
+        else
+          pt.search = nil
         end
         local t
         if pt.mode then t = pt.name .. ": DEFENSA"; color = "#ff8866"
         elseif EquipCore.isManual(pt.slot) then t = pt.name .. ": manual"; if color == "#66ff66" then color = "#88ccff" end
         else t = pt.name .. ": normal" end
         local r = EquipCore.reason[pt.slot]
-        if pt.n >= 5 then t = t .. " (no encuentro " .. id .. ")"; color = "#ff6666"
-        elseif r and (r:find("^no esta") or r:find("^mochila llena")) and c.closedBags == false then
+        if pt.search == "none" then t = t .. " (no encuentro " .. id .. ")"; color = "#ff6666"
+        elseif pt.search == "opening" then t = t .. " (buscando en mochilas)"; if color == "#66ff66" then color = "#ffcc66" end
+        elseif r and r:find("^mochila llena") then
           t = t .. " (" .. r .. ")"; color = "#ff6666"
         end
         table.insert(txts, t)
@@ -12798,10 +12922,8 @@ RingAmuletV3Window < MainWindow
     if #txts == 0 then setSt("Activa Anillo o Amuleto", "#ffaa44"); return end
     setSt(table.concat(txts, " | "), color)
 
-    -- ultimo recurso: abrir mochilas (si el hotkey no lo encuentra)
-    if anyMiss and c.openBags and (c.closedBags == false or parts[1].n >= 5 or parts[2].n >= 5) then
-      EquipCore.openNextBag()
-    end
+    -- todo puesto: cerrar las mochilas que abrio el buscador
+    if not anyMiss then EquipCore.searchDone() end
   end)
 end
 endSection(__sec)
