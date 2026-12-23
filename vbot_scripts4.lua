@@ -1,10 +1,15 @@
 -- =====================================================================
---  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 81)
+--  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 82)
 --  vBot 4.8 / OTCv8
 --
 --  - Cada seccion va en su propio bloque "do ... end".
 --  - Todos estos scripts se colocan AL PRINCIPIO de cada pestana.
 --
+--  CAMBIOS v82
+--   - Anillo y Amuleto: el buscador de mochilas arranca solo (1 s sin la
+--     pieza), ya no depende de que el hotkey del servidor funcione. Si el
+--     servidor dice "no puedes poner mas objetos" lo muestra en el estado.
+
 --  CAMBIOS v81
 --   - Anillo y Amuleto: si el hotkey del servidor no trae la pieza (ej.
 --     la de defensa), el script ABRE las mochilas cerradas de a una (aunque
@@ -12838,6 +12843,17 @@ RingAmuletV3Window < MainWindow
     if not v then setSt("Inactivo", "#888888") end
   end)
 
+  -- el servidor avisa si la mochila donde va la pieza quitada esta llena
+  local lastFull = -1000000
+  pcall(function()
+    Shared.onText(function(mode, text)
+      local t = (text or ""):lower()
+      if t:find("cannot put more objects") or t:find("no puedes poner mas") then
+        lastFull = now
+      end
+    end)
+  end)
+
   local forceAll = 0   -- hotkey: defensa en las dos piezas
   local function norm(s) return ((s or ""):lower():gsub("%s", "")) end
   pcall(function()
@@ -12898,20 +12914,23 @@ RingAmuletV3Window < MainWindow
               pt.n = pt.n + 1
             end
           end
-          -- 2) buscador de mochilas: abre las cerradas hasta encontrarlo
+          -- 2) buscador de mochilas: abre las cerradas hasta encontrarlo.
+          --    Arranca solo (sin depender del hotkey) tras 1 s sin la pieza.
+          pt.missSince = pt.missSince or now
           pt.search = nil
-          if c.openBags and (pt.n >= 1 or c.closedBags == false) then
+          if c.openBags and now - pt.missSince >= 1000 then
             pt.search = EquipCore.searchBags(id)
           end
         else
-          pt.search = nil
+          pt.search, pt.missSince = nil, nil
         end
         local t
         if pt.mode then t = pt.name .. ": DEFENSA"; color = "#ff8866"
         elseif EquipCore.isManual(pt.slot) then t = pt.name .. ": manual"; if color == "#66ff66" then color = "#88ccff" end
         else t = pt.name .. ": normal" end
         local r = EquipCore.reason[pt.slot]
-        if pt.search == "none" then t = t .. " (no encuentro " .. id .. ")"; color = "#ff6666"
+        if now - lastFull < 6000 then t = t .. " (MOCHILA LLENA: libera espacio)"; color = "#ff6666"
+        elseif pt.search == "none" then t = t .. " (no encuentro " .. id .. ")"; color = "#ff6666"
         elseif pt.search == "opening" then t = t .. " (buscando en mochilas)"; if color == "#66ff66" then color = "#ffcc66" end
         elseif r and r:find("^mochila llena") then
           t = t .. " (" .. r .. ")"; color = "#ff6666"
