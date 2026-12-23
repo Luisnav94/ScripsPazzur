@@ -1,10 +1,18 @@
 -- =====================================================================
---  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 79)
+--  VBOT - TODOS LOS SCRIPTS UNIFICADOS  (version 80)
 --  vBot 4.8 / OTCv8
 --
 --  - Cada seccion va en su propio bloque "do ... end".
 --  - Todos estos scripts se colocan AL PRINCIPIO de cada pestana.
 --
+--  CAMBIOS v80
+--   - "Anillo y Amuleto" vuelve a ser UN script (pestana Tools), con HP
+--     propio para cada pieza y casillas para usar solo una de las dos.
+--   - Equipa con las mochilas CERRADAS: si el item no esta en una BP
+--     abierta usa el hotkey del servidor sin limite de intentos (busca en
+--     todas tus mochilas) y sigue cuando se acaba uno y hay que usar otro.
+--     La pieza que se quita vuelve a tu mochila principal (si esta abierta).
+
 --  CAMBIOS v79
 --   - Anti-Push: ya no se queda parado cuando te tiran fuego; le pide el
 --     turno al healer (con vida sobre 60%) para poder tirar.
@@ -63,7 +71,7 @@
 --            War Healer Multi (prueba)
 --            11. Auto Comida
 --   EQUIPO - 3. Equipo Auto | 7. Anti-Push
---   TOOLS  - 19. Anillo, Amuleto (separados)
+--   TOOLS  - 19. Anillo y Amuleto
 --            10. Set Pazzur
 --   CAVE   - 4. Buff de ataque, Autosell | 5. Dynamic Lure
 --            8. Attack Bot
@@ -531,6 +539,33 @@ do
     return nil
   end
 
+  -- Mochila PRINCIPAL abierta (la que llevas puesta en la espalda)
+  local function mainBagCid()
+    local backId
+    pcall(function()
+      local b = getInventoryItem(SlotBack)
+      backId = b and b:getId()
+    end)
+    local best
+    for cid, c in pairs(g_game.getContainers()) do
+      local ok, ci = pcall(function() return c:getContainerItem() end)
+      if ok and ci and backId and ci:getId() == backId then return cid end
+      if not best or cid < best then best = cid end
+    end
+    return best
+  end
+
+  -- Equipo por hotkey (mochilas cerradas): la pieza que se quita se
+  -- devuelve a la mochila principal (si esta abierta).
+  local function queueMainGiveBack(slot, prevId, cur)
+    if not EquipCore.keepBag() or not prevId or prevId <= 0 then return end
+    if cur and cur.isStackable and cur:isStackable() then return end
+    local cid = mainBagCid()
+    if cid == nil then return end
+    giveBack[slot] = {cid = cid, oldId = prevId, t = now, nextAt = now + GB_STEP,
+                      looks = 0, moves = 0}
+  end
+
   -- IDs posibles de la pieza vieja (algunas cambian de ID al quitarlas)
   local function oldIds(oldId)
     local ids = {[oldId] = true}
@@ -668,6 +703,7 @@ do
       local ok = pcall(function() g_game.equipItemId(id, 0) end)
       if ok then
         hotkeyTries[id] = {n = (ht and ht.n or 0) + 1, t = now}
+        queueMainGiveBack(slot, prevId, cur)
         lastAction = now
         Shared.lastEquipMove = now
         pending[slot] = {id = id, t = now, prevId = prevId}
@@ -680,6 +716,26 @@ do
 
     -- 3) Hay que abrir mochilas
     EquipCore.reason[slot] = "no esta en mochilas: " .. id
+    return true
+  end
+
+  -- Equipar por hotkey del servidor SIN limite de intentos (mochilas
+  -- cerradas). Devuelve true si mando el hotkey. 'gap' = pausa minima (ms).
+  function EquipCore.hotkeyForce(slot, id, gap)
+    if not id or id <= 0 or not g_game.equipItemId then return false end
+    local cur = getInventoryItem(slot)
+    if isEquipped(cur, id) then return false end
+    if now - (ownMove[slot] or -1000000) < (gap or 900) then return false end
+    if potBusy() then waitingAt = now; return false end
+    local prevId = cur and cur:getId() or 0
+    local ok = pcall(function() g_game.equipItemId(id, 0) end)
+    if not ok then return false end
+    queueMainGiveBack(slot, prevId, cur)
+    lastAction = now
+    Shared.lastEquipMove = now
+    pending[slot] = {id = id, t = now, prevId = prevId}
+    ownMove[slot] = now
+    EquipCore.reason[slot] = "buscando " .. id .. " (hotkey)"
     return true
   end
 
@@ -2781,7 +2837,7 @@ UIx.header("EQUIPO")
 -- ============================================================
 -- EQUIPO AUTO (set completo: casco, amuleto, armadura, piernas,
 -- botas, anillo, ammo y escudo)
--- Si el script Anillo / Amuleto (Tools) esta activo, este script NO toca
+-- Si el script Anillo y Amuleto (Tools) esta activo, este script NO toca
 -- esa pieza (se la deja a ese script).
 -- Modos: WAR, CAVE, PK y PVP.
 --   PK  = valores de WAR + defensa si hay un jugador con calavera
@@ -2960,7 +3016,7 @@ EquipAutoWindow < MainWindow
     anchors.left: parent.left
     anchors.right: parent.right
     margin-top: 4
-    text: Arrastra los items a cada casilla. Casilla vacia = ese slot no se toca. Si el script Anillo o Amuleto (pestana Tools) esta activo, aqui no se cambia esa pieza. Modo PK = valores de WAR + defensa si hay un PK en pantalla. Modo PVP = sus propios sets (boton Sets PvP).
+    text: Arrastra los items a cada casilla. Casilla vacia = ese slot no se toca. Si el script Anillo y Amuleto (pestana Tools) esta activo, aqui no se cambia esa pieza. Modo PK = valores de WAR + defensa si hay un PK en pantalla. Modo PVP = sus propios sets (boton Sets PvP).
 
   HorizontalSeparator
     id: sep1
@@ -3414,14 +3470,12 @@ EquipPvpWindow < MainWindow
     if not v then setStatus("Inactivo", "#888888") end
   end)
 
-  local function slotScriptOn(k)
-    local t = storage[k]
-    return type(t) == "table" and t.enabled == true
-  end
-
   local function managed(key)
-    if key == "finger" and slotScriptOn("ringOnlyV1") then return false end
-    if key == "neck" and slotScriptOn("amuletOnlyV1") then return false end
+    local t = storage.ringAmuletV3
+    if type(t) == "table" and t.enabled == true then
+      if key == "finger" and type(t.r) == "table" and t.r.use ~= false then return false end
+      if key == "neck" and type(t.a) == "table" and t.a.use ~= false then return false end
+    end
     return true
   end
 
@@ -7167,7 +7221,7 @@ PzSetWindow < MainWindow
     anchors.left: parent.left
     anchors.right: parent.right
     margin-top: 4
-    text: Arrastra los items a cada casilla. Casilla vacia = ese slot no se toca. Si el script Anillo o Amuleto (pestana Tools) esta activo, aqui no se cambia esa pieza.
+    text: Arrastra los items a cada casilla. Casilla vacia = ese slot no se toca. Si el script Anillo y Amuleto (pestana Tools) esta activo, aqui no se cambia esa pieza.
 
   HorizontalSeparator
     id: sep1
@@ -7381,8 +7435,11 @@ PzSetWindow < MainWindow
   end
 
   local function managed(key)
-    if key == "finger" and otherOn("ringOnlyV1") then return false end
-    if key == "neck" and otherOn("amuletOnlyV1") then return false end
+    local t = storage.ringAmuletV3
+    if type(t) == "table" and t.enabled == true then
+      if key == "finger" and type(t.r) == "table" and t.r.use ~= false then return false end
+      if key == "neck" and type(t.a) == "table" and t.a.use ~= false then return false end
+    end
     return true
   end
 
@@ -12334,62 +12391,106 @@ endSection(__sec)
 
 
 -- #####################################################################
--- 19. TOOLS - ANILLO y AMULETO (dos scripts separados)
---  - Cada uno maneja SOLO su casilla (anillo o amuleto), con sus propios
---    items normal/defensa, su vida y su interruptor. Se pueden encender
---    los dos a la vez sin chocar.
---  - Equipo Auto no toca la casilla de un script que este encendido.
+-- 19. TOOLS - ANILLO Y AMULETO (un solo script, cada pieza con su %)
+--  - Anillo y Amuleto con sus propios items normal/defensa y su propio
+--    HP para cambiar. Se puede usar solo una de las dos piezas.
+--  - Funciona con las mochilas CERRADAS: si el item no esta en una BP
+--    abierta, lo equipa con el hotkey del servidor (busca en todas tus
+--    mochilas) y reintenta hasta que entre, aunque cambies de BP.
+--  - Si TU pones el anillo o el SSA de defensa, lo respeta y sube la otra.
+--  - Equipo Auto no toca la pieza que este usando este script.
 -- #####################################################################
 __sec = startSection("Tools")
-UIx.header("ANILLO / AMULETO")
+UIx.header("ANILLO Y AMULETO")
 do
-  local TEMPLATE = [[
-@WIN@ < MainWindow
-  !text: tr('@TITLE@')
-  size: 380 430
+  g_ui.loadUIFromString([[
+RingAmuletV3Window < MainWindow
+  !text: tr('Anillo y Amuleto')
+  size: 420 560
   @onEscape: self:hide()
+
+  CheckBox
+    id: rUse
+    anchors.top: parent.top
+    anchors.left: parent.left
+    margin-top: 8
+    margin-left: 110
+    width: 140
+    text: Anillo
+
+  CheckBox
+    id: aUse
+    anchors.top: parent.top
+    anchors.left: rUse.right
+    margin-top: 8
+    width: 140
+    text: Amuleto
 
   Label
     id: lNormal
-    anchors.top: parent.top
+    anchors.top: rUse.bottom
     anchors.left: parent.left
-    margin-top: 14
-    width: 80
+    margin-top: 16
+    width: 90
     color: #66ff66
     text: Normal
 
   BotItem
-    id: normal
+    id: rNormal
     anchors.verticalCenter: lNormal.verticalCenter
-    anchors.left: lNormal.right
+    anchors.left: parent.left
+    margin-left: 140
+
+  BotItem
+    id: aNormal
+    anchors.verticalCenter: lNormal.verticalCenter
+    anchors.left: rNormal.right
+    margin-left: 100
 
   Label
     id: lDef
     anchors.top: lNormal.bottom
     anchors.left: parent.left
-    margin-top: 22
-    width: 80
+    margin-top: 24
+    width: 90
     color: #ff8866
     text: Defensa
 
   BotItem
-    id: def
+    id: rDef
     anchors.verticalCenter: lDef.verticalCenter
-    anchors.left: lDef.right
+    anchors.left: parent.left
+    margin-left: 140
+
+  BotItem
+    id: aDef
+    anchors.verticalCenter: lDef.verticalCenter
+    anchors.left: rDef.right
+    margin-left: 100
 
   Label
     id: lDefHp
     anchors.top: lDef.bottom
     anchors.left: parent.left
     margin-top: 24
-    width: 230
-    text: Poner defensa si HP % <=
+    width: 200
+    text: Defensa si HP % <=
 
   SpinBox
-    id: defHp
+    id: rDefHp
     anchors.verticalCenter: lDefHp.verticalCenter
     anchors.left: lDefHp.right
-    width: 45
+    margin-left: 10
+    width: 50
+    minimum: 0
+    maximum: 100
+
+  SpinBox
+    id: aDefHp
+    anchors.verticalCenter: lDefHp.verticalCenter
+    anchors.left: rDefHp.right
+    margin-left: 50
+    width: 50
     minimum: 0
     maximum: 100
 
@@ -12397,15 +12498,25 @@ do
     id: lNormHp
     anchors.top: lDefHp.bottom
     anchors.left: parent.left
-    margin-top: 14
-    width: 230
+    margin-top: 12
+    width: 200
     text: Volver a normal si HP % >=
 
   SpinBox
-    id: normalHp
+    id: rNormalHp
     anchors.verticalCenter: lNormHp.verticalCenter
     anchors.left: lNormHp.right
-    width: 45
+    margin-left: 10
+    width: 50
+    minimum: 1
+    maximum: 100
+
+  SpinBox
+    id: aNormalHp
+    anchors.verticalCenter: lNormHp.verticalCenter
+    anchors.left: rNormalHp.right
+    margin-left: 50
+    width: 50
     minimum: 1
     maximum: 100
 
@@ -12413,15 +12524,25 @@ do
     id: lBurst
     anchors.top: lNormHp.bottom
     anchors.left: parent.left
-    margin-top: 14
-    width: 230
-    text: Caida brusca de HP % (0 = apagado)
+    margin-top: 12
+    width: 200
+    text: Caida brusca HP % (0 = no)
 
   SpinBox
-    id: burst
+    id: rBurst
     anchors.verticalCenter: lBurst.verticalCenter
     anchors.left: lBurst.right
-    width: 45
+    margin-left: 10
+    width: 50
+    minimum: 0
+    maximum: 100
+
+  SpinBox
+    id: aBurst
+    anchors.verticalCenter: lBurst.verticalCenter
+    anchors.left: rBurst.right
+    margin-left: 50
+    width: 50
     minimum: 0
     maximum: 100
 
@@ -12429,15 +12550,15 @@ do
     id: lManual
     anchors.top: lBurst.bottom
     anchors.left: parent.left
-    margin-top: 14
-    width: 230
+    margin-top: 18
+    width: 250
     text: Respetar cambio manual (s) (0 = no)
 
   SpinBox
     id: manualSec
     anchors.verticalCenter: lManual.verticalCenter
     anchors.left: lManual.right
-    width: 45
+    width: 50
     minimum: 0
     maximum: 600
 
@@ -12445,7 +12566,7 @@ do
     id: lHotkey
     anchors.top: lManual.bottom
     anchors.left: parent.left
-    margin-top: 16
+    margin-top: 14
     width: 110
     text: Hotkey defensa:
 
@@ -12469,17 +12590,25 @@ do
     id: hotkeySec
     anchors.verticalCenter: lHotkey.verticalCenter
     anchors.left: lHotSec.right
-    width: 45
+    width: 50
     minimum: 1
     maximum: 120
 
   CheckBox
-    id: openBags
+    id: closedBags
     anchors.top: lHotkey.bottom
     anchors.left: parent.left
     anchors.right: parent.right
-    margin-top: 12
-    text: Abrir mochilas cerradas para buscar los items
+    margin-top: 14
+    text: Equipar con mochilas CERRADAS (hotkey del servidor)
+
+  CheckBox
+    id: openBags
+    anchors.top: closedBags.bottom
+    anchors.left: parent.left
+    anchors.right: parent.right
+    margin-top: 6
+    text: Si no entra, abrir mochilas para buscar el item
 
   CheckBox
     id: keepBag
@@ -12510,110 +12639,170 @@ do
     anchors.right: parent.right
     width: 70
     text: Cerrar
-]]
-  -- migracion: los valores del script viejo "Anillo y Amuleto"
-  local old = storage.ringAmuletV2
-  if type(old) ~= "table" then old = {} end
+]])
 
-  local function build(key, title, slot, oldN, oldD, defN, defD)
-    local winName = "RAWin" .. key
-    g_ui.loadUIFromString((TEMPLATE:gsub("@WIN@", winName):gsub("@TITLE@", title)))
-    if type(storage[key]) ~= "table" then
-      storage[key] = {
-        enabled = old.enabled == true,
-        normal = old[oldN] or defN, def = old[oldD] or defD,
-        defHp = old.defHp or 60, normalHp = old.normalHp or 90,
-        burst = old.burst or 0,
-      }
+  -- valores de los scripts anteriores (si existian)
+  local RK = "ringAmuletV3"
+  local function pick(...)
+    for _, k in ipairs({...}) do
+      local t = storage[k]
+      if type(t) == "table" then return t end
     end
-    local c = storage[key]
-    c.manualSec = c.manualSec or 15
-    c.hotkey = c.hotkey or ""
-    c.hotkeySec = c.hotkeySec or 10
-    if c.openBags == nil then c.openBags = true end
+    return {}
+  end
+  if type(storage[RK]) ~= "table" then
+    local old  = storage.ringAmuletV2; if type(old) ~= "table" then old = {} end
+    local oneR = storage.ringOnlyV1;   if type(oneR) ~= "table" then oneR = {} end
+    local oneA = storage.amuletOnlyV1; if type(oneA) ~= "table" then oneA = {} end
+    storage[RK] = {
+      enabled = (oneR.enabled == true) or (oneA.enabled == true) or (old.enabled == true),
+      r = {use = true, normal = oneR.normal or old.normalRing or 39179, def = oneR.def or old.defRing or 3048,
+           defHp = oneR.defHp or old.defHp or 60, normalHp = oneR.normalHp or old.normalHp or 90,
+           burst = oneR.burst or old.burst or 0},
+      a = {use = true, normal = oneA.normal or old.normalAmulet or 58195, def = oneA.def or old.defAmulet or 3081,
+           defHp = oneA.defHp or old.defHp or 60, normalHp = oneA.normalHp or old.normalHp or 90,
+           burst = oneA.burst or old.burst or 0},
+      manualSec = oneR.manualSec or old.manualSec or 15,
+      hotkey = oneR.hotkey or old.hotkey or "",
+      hotkeySec = oneR.hotkeySec or old.hotkeySec or 10,
+      openBags = old.openBags ~= false,
+    }
+  end
+  local c = storage[RK]
+  c.r, c.a = c.r or {}, c.a or {}
+  if c.closedBags == nil then c.closedBags = true end
+  if c.openBags == nil then c.openBags = true end
+  c.manualSec, c.hotkey, c.hotkeySec = c.manualSec or 15, c.hotkey or "", c.hotkeySec or 10
+  -- los dos scripts separados quedan apagados: este los reemplaza
+  if type(storage.ringOnlyV1) == "table" then storage.ringOnlyV1.enabled = false end
+  if type(storage.amuletOnlyV1) == "table" then storage.amuletOnlyV1.enabled = false end
 
-    local ui = UIx.scriptPanel(title)
-    local win = UI.createWindow(winName, rootWidget)
-    win:hide()
-    local lastSt = ""
-    local function setSt(t, col)
-      if t == lastSt then return end
-      lastSt = t
-      UIx.setLabel(ui.status, t, col)
-      UIx.setLabel(win.status, t, col)
-    end
-    win.normal:setItemId(c.normal or 0)
-    win.normal.onItemChange = function(w) c.normal = w:getItemId() end
-    win.def:setItemId(c.def or 0)
-    win.def.onItemChange = function(w) c.def = w:getItemId() end
-    win.defHp:setValue(c.defHp);         win.defHp.onValueChange = function(w, v) c.defHp = v end
-    win.normalHp:setValue(c.normalHp);   win.normalHp.onValueChange = function(w, v) c.normalHp = v end
-    win.burst:setValue(c.burst);         win.burst.onValueChange = function(w, v) c.burst = v end
-    win.manualSec:setValue(c.manualSec); win.manualSec.onValueChange = function(w, v) c.manualSec = v end
-    win.hotkey:setText(c.hotkey);        win.hotkey.onTextChange = function(w, t) c.hotkey = t end
-    win.hotkeySec:setValue(c.hotkeySec); win.hotkeySec.onValueChange = function(w, v) c.hotkeySec = v end
-    win.openBags:setChecked(c.openBags); win.openBags.onCheckChange = function(w, v) c.openBags = v end
-    EquipCore.bindKeepBag(win.keepBag)
-    win.closeBtn.onClick = function() win:hide() end
-    ui.setupBtn.onClick = function() UIx.toggleWindow(win) end
-    UIx.bindSwitch(c, ui.switch, win.enableBtn, function(v)
-      if not v then setSt("Inactivo", "#888888") end
-    end)
-
-    local defenseMode, forcedUntil, samples = false, 0, {}
-    local function norm(s) return ((s or ""):lower():gsub("%s", "")) end
-    pcall(function()
-      onKeyDown(function(keys)
-        if not c.enabled then return end
-        local k = norm(c.hotkey)
-        if k == "" or norm(keys) ~= k then return end
-        if now < forcedUntil then forcedUntil = 0
-        else forcedUntil = now + (c.hotkeySec or 10) * 1000 end
-      end)
-    end)
-    local function burstDetected(hp)
-      if (c.burst or 0) <= 0 then return false end
-      table.insert(samples, {t = now, hp = hp})
-      while #samples > 0 and now - samples[1].t > 500 do table.remove(samples, 1) end
-      local top = hp
-      for _, s in ipairs(samples) do if s.hp > top then top = s.hp end end
-      return top - hp >= c.burst
-    end
-
-    macro(50, function()
-      if not c.enabled or not g_game.isOnline() then return end
-      local hp = hppercent()
-      if not hp then return end
-      local man = EquipCore.track(slot, c.manualSec)
-      if man and man == c.def then
-        forcedUntil = now + ((c.manualSec or 0) > 0 and c.manualSec or (c.hotkeySec or 10)) * 1000
-      end
-      local forced = now < forcedUntil
-      if forced or hp <= c.defHp or burstDetected(hp) then
-        defenseMode, samples = true, {}
-      elseif hp >= c.normalHp then
-        defenseMode = false
-      end
-      local id = defenseMode and c.def or c.normal
-      local miss = false
-      if defenseMode or not EquipCore.isManual(slot) then
-        miss = EquipCore.equip(slot, id)
-      end
-      local txt, col
-      if defenseMode then txt, col = forced and "DEFENSA (manual/hotkey)" or "DEFENSA", "#ff8866"
-      elseif EquipCore.isManual(slot) then txt, col = "MANUAL (respetando)", "#88ccff"
-      else txt, col = "NORMAL", "#66ff66" end
-      local r = EquipCore.reason[slot]
-      if r and (r:find("^no esta") or r:find("^mochila llena")) then
-        txt, col = txt .. " | " .. r, "#ff6666"
-      end
-      setSt(txt, col)
-      if miss and c.openBags then EquipCore.openNextBag() end
-    end)
+  local ui = UIx.scriptPanel("Anillo y Amuleto")
+  local win = UI.createWindow('RingAmuletV3Window', rootWidget)
+  win:hide()
+  local lastSt = ""
+  local function setSt(t, col)
+    if t == lastSt then return end
+    lastSt = t
+    UIx.setLabel(ui.status, t, col)
+    UIx.setLabel(win.status, t, col)
   end
 
-  build("ringOnlyV1",   "Anillo",  SlotFinger, "normalRing",   "defRing",   39179, 3048)
-  build("amuletOnlyV1", "Amuleto", SlotNeck,   "normalAmulet", "defAmulet", 58195, 3081)
+  local parts = {
+    {p = "r", cfg = c.r, slot = SlotFinger, name = "Anillo",  mode = false, forced = 0, samples = {}, n = 0, lastId = 0},
+    {p = "a", cfg = c.a, slot = SlotNeck,   name = "Amuleto", mode = false, forced = 0, samples = {}, n = 0, lastId = 0},
+  }
+  for _, pt in ipairs(parts) do
+    local p, cf = pt.p, pt.cfg
+    cf.defHp, cf.normalHp, cf.burst = cf.defHp or 60, cf.normalHp or 90, cf.burst or 0
+    if cf.use == nil then cf.use = true end
+    win[p .. "Use"]:setChecked(cf.use)
+    win[p .. "Use"].onCheckChange = function(w, v) cf.use = v end
+    win[p .. "Normal"]:setItemId(cf.normal or 0)
+    win[p .. "Normal"].onItemChange = function(w) cf.normal = w:getItemId() end
+    win[p .. "Def"]:setItemId(cf.def or 0)
+    win[p .. "Def"].onItemChange = function(w) cf.def = w:getItemId() end
+    win[p .. "DefHp"]:setValue(cf.defHp)
+    win[p .. "DefHp"].onValueChange = function(w, v) cf.defHp = v end
+    win[p .. "NormalHp"]:setValue(cf.normalHp)
+    win[p .. "NormalHp"].onValueChange = function(w, v) cf.normalHp = v end
+    win[p .. "Burst"]:setValue(cf.burst)
+    win[p .. "Burst"].onValueChange = function(w, v) cf.burst = v end
+  end
+  win.manualSec:setValue(c.manualSec); win.manualSec.onValueChange = function(w, v) c.manualSec = v end
+  win.hotkey:setText(c.hotkey);        win.hotkey.onTextChange = function(w, t) c.hotkey = t end
+  win.hotkeySec:setValue(c.hotkeySec); win.hotkeySec.onValueChange = function(w, v) c.hotkeySec = v end
+  win.closedBags:setChecked(c.closedBags); win.closedBags.onCheckChange = function(w, v) c.closedBags = v end
+  win.openBags:setChecked(c.openBags);     win.openBags.onCheckChange = function(w, v) c.openBags = v end
+  EquipCore.bindKeepBag(win.keepBag)
+  win.closeBtn.onClick = function() win:hide() end
+  ui.setupBtn.onClick = function() UIx.toggleWindow(win) end
+  UIx.bindSwitch(c, ui.switch, win.enableBtn, function(v)
+    if not v then setSt("Inactivo", "#888888") end
+  end)
+
+  local forceAll = 0   -- hotkey: defensa en las dos piezas
+  local function norm(s) return ((s or ""):lower():gsub("%s", "")) end
+  pcall(function()
+    onKeyDown(function(keys)
+      if not c.enabled then return end
+      local k = norm(c.hotkey)
+      if k == "" or norm(keys) ~= k then return end
+      if now < forceAll then forceAll = 0 else forceAll = now + (c.hotkeySec or 10) * 1000 end
+    end)
+  end)
+
+  local function burstDetected(pt, hp)
+    if (pt.cfg.burst or 0) <= 0 then return false end
+    table.insert(pt.samples, {t = now, hp = hp})
+    while #pt.samples > 0 and now - pt.samples[1].t > 500 do table.remove(pt.samples, 1) end
+    local top = hp
+    for _, s in ipairs(pt.samples) do if s.hp > top then top = s.hp end end
+    return top - hp >= pt.cfg.burst
+  end
+
+  macro(50, function()
+    if not c.enabled or not g_game.isOnline() then return end
+    local hp = hppercent()
+    if not hp then return end
+
+    -- si TU pones una pieza de defensa, las dos pasan a defensa un rato
+    for _, pt in ipairs(parts) do
+      if pt.cfg.use then
+        local man = EquipCore.track(pt.slot, c.manualSec)
+        if man and man == pt.cfg.def then
+          forceAll = now + ((c.manualSec or 0) > 0 and c.manualSec or (c.hotkeySec or 10)) * 1000
+        end
+      end
+    end
+    local forced = now < forceAll
+
+    local txts, color, anyMiss = {}, "#66ff66", false
+    for _, pt in ipairs(parts) do
+      local cf = pt.cfg
+      if cf.use then
+        if forced or hp <= cf.defHp or burstDetected(pt, hp) then
+          pt.mode, pt.samples = true, {}
+        elseif hp >= cf.normalHp then
+          pt.mode = false
+        end
+        local id = pt.mode and cf.def or cf.normal
+        if id ~= pt.lastId then pt.lastId, pt.n = id, 0 end
+        local miss = false
+        if pt.mode or not EquipCore.isManual(pt.slot) then
+          miss = EquipCore.equip(pt.slot, id)
+        end
+        if EquipCore.reason[pt.slot] == "OK" then pt.n = 0 end
+        if miss then
+          anyMiss = true
+          -- mochilas cerradas: hotkey del servidor sin limite de intentos
+          -- (tras 5 intentos sin exito espera 5 s entre cada uno)
+          if c.closedBags ~= false then
+            if EquipCore.hotkeyForce(pt.slot, id, pt.n >= 5 and 5000 or 900) then
+              pt.n = pt.n + 1
+            end
+          end
+        end
+        local t
+        if pt.mode then t = pt.name .. ": DEFENSA"; color = "#ff8866"
+        elseif EquipCore.isManual(pt.slot) then t = pt.name .. ": manual"; if color == "#66ff66" then color = "#88ccff" end
+        else t = pt.name .. ": normal" end
+        local r = EquipCore.reason[pt.slot]
+        if pt.n >= 5 then t = t .. " (no encuentro " .. id .. ")"; color = "#ff6666"
+        elseif r and (r:find("^no esta") or r:find("^mochila llena")) and c.closedBags == false then
+          t = t .. " (" .. r .. ")"; color = "#ff6666"
+        end
+        table.insert(txts, t)
+      end
+    end
+    if #txts == 0 then setSt("Activa Anillo o Amuleto", "#ffaa44"); return end
+    setSt(table.concat(txts, " | "), color)
+
+    -- ultimo recurso: abrir mochilas (si el hotkey no lo encuentra)
+    if anyMiss and c.openBags and (c.closedBags == false or parts[1].n >= 5 or parts[2].n >= 5) then
+      EquipCore.openNextBag()
+    end
+  end)
 end
 endSection(__sec)
 
